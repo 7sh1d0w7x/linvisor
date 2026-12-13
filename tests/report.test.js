@@ -76,13 +76,13 @@ test("renderPlain: empty findings still print metadata", () => {
   assert.ok(!/^\w+\t1\t/.test(out), "no finding rows when there are none");
 });
 
-test("renderJson: v1 schema with tool/version and caller metadata", () => {
+test("renderJson: v2 schema with tool/version and caller metadata", () => {
   const out = JSON.parse(renderJson(
     [{ id: 1, check: "network", code: "network/network-and-dns-look-healthy", severity: "info", title: "x" }],
     { distro: "Bazzite 44" },
     { generatedAt: "2026-08-18T00:00:00.000Z", score: 90, durationMs: 123 }
   ));
-  assert.equal(out.schemaVersion, 1);
+  assert.equal(out.schemaVersion, 2);
   assert.equal(out.tool, "linvisor");
   assert.equal(typeof out.version, "string");
   assert.equal(out.generatedAt, "2026-08-18T00:00:00.000Z", "caller's generatedAt wins");

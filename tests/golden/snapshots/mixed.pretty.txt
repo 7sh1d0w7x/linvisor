@@ -5,7 +5,6 @@ System: Bazzite 44 · Kernel 6.1.0 · 16 core(s) · up 2h
 Found 1 high-severity, 1 medium-severity, and 1 informational finding(s).
 STATUS   1 high, 1 medium, 1 info · health 77/100 (-23)
 SCORE     77/100 = 100 −15 disk/full −8 services/failed
-TREND    █▇█▆  last 4 run(s) · 100 → 77 ▼
 SINCE LAST RUN   1 new · 2 unchanged
 ⚠ 1 check(s) failed to run: smart.
 Ran 36 check(s) (1 skipped, 1 failed).

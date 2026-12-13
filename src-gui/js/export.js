@@ -89,6 +89,9 @@ function reportMarkdown(data) {
   if (typeof data.score === "number") {
     lines.push("- **Health:** " + data.score + "/100" +
       (typeof data.scoreDelta === "number" ? " (" + (data.scoreDelta > 0 ? "+" + data.scoreDelta : data.scoreDelta) + " since last check)" : ""));
+  } else {
+    lines.push("- **Health:** withheld (" + String(data.scoreStatus || "unavailable").toLowerCase() +
+      "; assessment " + String(data.assessment?.status || "incomplete").toLowerCase() + ")");
   }
   lines.push("- **Checks:** " + (data.checksRun ?? "?") + " ran, " + (data.checksSkipped ?? 0) + " skipped");
   lines.push("");

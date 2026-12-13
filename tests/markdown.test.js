@@ -109,7 +109,7 @@ test("parseArgs: --md requires and captures a path", () => {
   assert.match(parseArgs(["node", "bin/linvisor.js", "--md"]).error, /--md requires a value/);
 });
 
-test("cli --md writes a scrubbed file and exits 0/1 like the report", () => {
+test("cli --md writes a scrubbed file and uses the diagnostic exit code", () => {
   const dir = mkdtempSync(join(tmpdir(), "ld-md-"));
   const file = join(dir, "report.md");
   try {
@@ -117,7 +117,7 @@ test("cli --md writes a scrubbed file and exits 0/1 like the report", () => {
       encoding: "utf8",
       timeout: 120000,
     });
-    assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}: ${res.stderr}`);
+    assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}: ${res.stderr}`);
     const md = readFileSync(file, "utf8");
     assert.match(md, /^# LinVisor report/m);
     assert.match(res.stdout, /Report saved to /);

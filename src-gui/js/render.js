@@ -5,6 +5,7 @@ function render(data) {
   lastReportData = data;
   lastData = data;
   const { findings = [] } = data;
+  const authoritative = data.scoreStatus === "AUTHORITATIVE" || (data.scoreStatus == null && typeof data.score === "number");
 
   const counts = renderStatus(data);
   renderFilters(counts);
@@ -31,7 +32,7 @@ function render(data) {
   const reportHtml = renderReport(findings);
   if (reportHtml) {
     $("#report").innerHTML = reportHtml;
-  } else if (counts.high + counts.medium === 0) {
+  } else if (authoritative && counts.high + counts.medium === 0) {
     // Celebratory all-clean state — earned, so show it properly.
     $("#report").innerHTML =
       '<div class="cleanhero"><div class="ch-icon" aria-hidden="true">\u2713</div><div>' +
@@ -39,6 +40,10 @@ function render(data) {
       '<div class="ch-sub">' + (data.cleanStreak >= 2
         ? esc(String(data.cleanStreak)) + " clean runs in a row. Keep it up."
         : "No issues found on this machine.") + "</div></div></div>";
+  } else if (!authoritative) {
+    $("#report").innerHTML =
+      '<div class="empty">Assessment ' + esc(String(data.assessment?.status || "incomplete").toLowerCase()) +
+      " \u2014 score " + esc(String(data.scoreStatus || "unavailable").toLowerCase()) + ".</div>";
   } else {
     $("#report").innerHTML = '<div class="empty">Nothing to show.</div>';
   }

@@ -154,8 +154,8 @@ test("vocabulary: the same phrases exist in CLI output and the dashboard HTML", 
   const streaky = await renderReport([], {
     system: SYSTEM, score: 100, newCount: 0, fixedCount: 0, unchanged: 0,
     history: [
-      { at: "a", score: 100, methodology: SCORING_VERSION, counts: { high: 0, medium: 0, info: 0 } },
-      { at: "b", score: 100, methodology: SCORING_VERSION, counts: { high: 0, medium: 0, info: 0 } },
+      { at: "a", score: 100, scoreStatus: "AUTHORITATIVE", methodology: SCORING_VERSION, assessment: { status: "COMPLETE", scopeKind: "FULL" }, counts: { high: 0, medium: 0, info: 0 } },
+      { at: "b", score: 100, scoreStatus: "AUTHORITATIVE", methodology: SCORING_VERSION, assessment: { status: "COMPLETE", scopeKind: "FULL" }, counts: { high: 0, medium: 0, info: 0 } },
     ],
   });
 

@@ -31,6 +31,9 @@ const SEV_HEADING = { high: "## High severity", medium: "## Medium severity", in
 export function renderMarkdown(findings, {
   system = null,
   score,
+  scoreStatus = null,
+  scoreReasons = [],
+  assessment = null,
   scoreBreakdown = [],
   scoreDelta,
   newCount,
@@ -57,7 +60,13 @@ export function renderMarkdown(findings, {
   const med = counts.find((c) => c.severity === "medium").count;
   const inf = counts.find((c) => c.severity === "info").count;
   const summary = `${high} high, ${med} medium, ${inf} info`;
-  if (typeof score === "number") {
+  const authoritative = scoreStatus === "AUTHORITATIVE" || (scoreStatus === null && typeof score === "number");
+  if (!authoritative) {
+    const status = String(assessment?.status || "UNKNOWN").toLowerCase();
+    const scope = assessment?.scopeKind || "UNKNOWN";
+    const coverage = assessment?.coverage || "UNKNOWN";
+    out.push(`**Assessment:** ${status} (${scope}, ${coverage}) · score ${String(scoreStatus || "unavailable").toLowerCase()}${scoreReasons.length ? ` (${scoreReasons.join(", ")})` : ""} · ${summary}`);
+  } else if (typeof score === "number") {
     const delta = typeof scoreDelta === "number" ? (scoreDelta >= 0 ? ` (+${scoreDelta})` : ` (${scoreDelta})`) : "";
     out.push(`**Health score:** ${score}/100${delta} · ${summary}`);
     // The score's arithmetic, as a readable list — auditable in the paste, too.
@@ -80,6 +89,9 @@ export function renderMarkdown(findings, {
 
   if (historyDisabled) {
     out.push("*History tracking was off for this run (--no-history); new/fixed comparison is skipped.*");
+    out.push("");
+  } else if (!authoritative) {
+    out.push("*Assessment incomplete — change tracking skipped.*");
     out.push("");
   } else if (newCount > 0 || fixedCount > 0 || unchanged > 0) {
     out.push("## Since last run");

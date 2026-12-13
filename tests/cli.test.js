@@ -86,17 +86,17 @@ test("applicableChecks: plugins participate in gating", () => {
   assert.deepEqual(desktop, [], "a server-only plugin is skipped on a desktop");
 });
 
-test("--schema prints the v1 report schema as JSON", () => {
+test("--schema prints the v2 report schema as JSON", () => {
   const res = run("--schema");
   assert.equal(res.status, 0);
   const schema = JSON.parse(res.stdout);
   assert.equal(schema.$schema, "http://json-schema.org/draft-07/schema#");
-  assert.equal(schema.properties.schemaVersion.const, 1);
+  assert.equal(schema.properties.schemaVersion.const, 2);
 });
 
 test("--profile appends per-check durations to --plain output", () => {
   const res = run("--check", "memory", "--plain", "--profile");
-  assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}`);
+  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
   assert.match(res.stdout, /^# duration: memory \d+ms$/m);
 });
 
@@ -112,7 +112,7 @@ test("plugins in LINUX_DOCTOR_PLUGINS are runnable with --check", () => {
       timeout: 60000,
       env: { ...process.env, LINUX_DOCTOR_PLUGINS: dir },
     });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 3, res.stderr);
     assert.match(res.stdout, /^info\t1\tPlugin worked$/m);
     assert.doesNotMatch(res.stderr, /could not load plugin/);
   } finally {
@@ -217,7 +217,7 @@ test("--plugins does not list a plugin that collides with a built-in id", () => 
 
 test("--check accepts comma-separated ids", () => {
   const res = run("--check", "memory,load", "--plain");
-  assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}`);
+  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
   assert.doesNotMatch(res.stderr, /Unknown check/);
 });
 
@@ -235,7 +235,7 @@ test("--check with no value fails with exit 2", () => {
 
 test("--check=id form is accepted", () => {
   const res = run("--check=memory,load", "--plain");
-  assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}`);
+  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
   assert.doesNotMatch(res.stderr, /Unknown check/);
 });
 
@@ -257,18 +257,140 @@ test("a check that throws is contained: the run survives and checkErrors is repo
     writeFileSync(join(dir, "boom.js"), "export default { id: 'boom', title: 'Boom', async run() { throw new Error('kaboom'); } };\n");
     const env = { ...process.env, LINUX_DOCTOR_PLUGINS: dir };
     const json = spawnSync(process.execPath, [bin, "--check", "boom", "--json"], { encoding: "utf8", timeout: 60000, env });
-    assert.equal(json.status, 0, json.stderr);
+    assert.equal(json.status, 3, json.stderr);
     const data = JSON.parse(json.stdout);
     assert.equal(data.findings.length, 0);
-    assert.deepEqual(data.checkErrors, [{ check: "boom", error: "kaboom" }]);
+    assert.deepEqual(data.checkErrors, [{ check: "boom", error: "kaboom", reasonCode: "CHECK_THREW" }]);
 
     const plain = spawnSync(process.execPath, [bin, "--check", "boom", "--plain"], { encoding: "utf8", timeout: 60000, env });
-    assert.equal(plain.status, 0);
+    assert.equal(plain.status, 3);
     assert.match(plain.stdout, /^# failed: boom — kaboom$/m);
 
     const text = spawnSync(process.execPath, [bin, "--check", "boom"], { encoding: "utf8", timeout: 60000, env });
-    assert.equal(text.status, 0);
+    assert.equal(text.status, 3);
     assert.match(text.stdout, /1 check\(s\) failed to run: boom/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("T03-08 — incompleteAssessmentNeverProducesFalse100", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ld-t03-08-"));
+  try {
+    const checksUrl = pathToFileURL(join(root, "src/checks/index.js")).href;
+    const cliUrl = pathToFileURL(join(root, "src/cli.js")).href;
+    // Inject an isolated one-check catalog before src/cli.js is loaded. `main`
+    // and `collectReport` are the real CLI/assessment path; only the catalog is
+    // a deterministic fixture. No production export or code path is added.
+    const harness = `
+      const { checks } = await import(${JSON.stringify(checksUrl)});
+      checks.splice(0, checks.length, {
+        id: "boom",
+        title: "Boom",
+        category: "test",
+        appliesTo: ["desktop", "laptop", "server"],
+        run: async () => { throw new Error("kaboom"); },
+      });
+      const { main } = await import(${JSON.stringify(cliUrl)});
+      const logs = [];
+      const realLog = console.log;
+      console.log = (...parts) => logs.push(parts.join(" "));
+      let codeJson;
+      let jsonOut;
+      let codePlain;
+      let plainOut;
+      try {
+        codeJson = await main(["node", "doctor", "--json", "--no-history"]);
+        jsonOut = logs.join("\\n");
+        logs.length = 0;
+        codePlain = await main(["node", "doctor", "--plain", "--no-history"]);
+        plainOut = logs.join("\\n");
+      } finally {
+        console.log = realLog;
+      }
+      console.log(JSON.stringify({ codeJson, jsonOut, codePlain, plainOut }));
+    `;
+    const env = {
+      ...process.env,
+      LINUX_DOCTOR_CONFIG: join(dir, "config.json"),
+      LINUX_DOCTOR_HISTORY: join(dir, "history.json"),
+      LINUX_DOCTOR_PLUGINS: join(dir, "plugins"),
+      LINUX_DOCTOR_CACHE: join(dir, "cache"),
+      LINUX_DOCTOR_NO_HISTORY: "1",
+      LINUX_DOCTOR_PRO_MODULE: join(dir, "no-pro.mjs"),
+    };
+    delete env.LINUX_DOCTOR_DEBUG;
+    delete env.LINUX_DOCTOR_RECORD;
+    delete env.LINUX_DOCTOR_LICENSE;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", harness], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 60000,
+      env,
+    });
+    assert.equal(result.status, 0, `T03-08 harness failed (${result.status}): ${result.stderr}`);
+    const envelope = JSON.parse(result.stdout);
+    const jsonText = envelope.jsonOut.slice(envelope.jsonOut.indexOf("{"), envelope.jsonOut.lastIndexOf("}") + 1);
+    const report = JSON.parse(jsonText);
+    const counts = report.assessment?.counts ?? {};
+
+    assert.equal(report.assessment?.status, "INCOMPLETE", "a thrown check must make the assessment INCOMPLETE, not COMPLETE");
+    assert.equal(report.assessment?.scopeKind, "FULL", "a no-flag run must be a FULL assessment, not SUBSET");
+    assert.equal(report.assessment?.coverage, "UNKNOWN", "zero completed checks must be UNKNOWN coverage, not FULL");
+
+    assert.equal(report.score, null, "an incomplete assessment must not expose a numeric score");
+    assert.notEqual(typeof report.score, "number", "no provisional numeric score is permitted");
+    assert.equal(report.scoreStatus, "UNAVAILABLE", "no completed evidence means the score is UNAVAILABLE");
+    assert.deepEqual(report.scoreBreakdown, [], "score:null must not expose a provisional penalty breakdown");
+    assert.deepEqual(
+      report.scoreReasons,
+      ["CHECK_ERROR", "NO_COMPLETED_EVIDENCE", "NO_SCORING_EVIDENCE"],
+      "scoreReasons must be the approved registry entries in registry order"
+    );
+    assert.equal(report.scoreReasons?.includes("SUBSET_SCOPE"), false, "a FULL assessment must not carry SUBSET_SCOPE");
+
+    assert.equal(report.checkOutcomes?.length, 1, "exactly one selected check must have exactly one outcome");
+    assert.deepEqual(report.checkOutcomes?.map((o) => o.state), ["ERROR"], "the only outcome must be ERROR, never PASS");
+    assert.equal(report.checkErrors?.length, 1, "the thrown check must have one checkErrors entry");
+    assert.equal(report.checkErrors?.[0]?.check, "boom", "checkErrors must name the failing check");
+    assert.equal(report.checkErrors?.[0]?.reasonCode, "CHECK_THREW", "checkErrors must carry the stable reason code");
+    assert.deepEqual(report.findings, [], "a thrown check must not produce findings");
+
+    assert.deepEqual(counts, {
+      catalogued: 1, selected: 1, unrequested: 0, explicitlyExcluded: 0,
+      applicable: 1, notApplicable: 0,
+      attempted: 1, completed: 0,
+      pass: 0, withFindings: 0,
+      partial: 0, error: 1, timeout: 0, unavailable: 0,
+      invalidResult: 0, unknown: 0, skipped: 0, aborted: 0,
+    }, "assessment.counts must describe one attempted ERROR check and zero completed checks");
+
+    assert.equal(counts.catalogued, counts.selected + counts.unrequested + counts.explicitlyExcluded, "catalogued = selected + unrequested + explicitlyExcluded");
+    assert.equal(counts.selected, counts.applicable + counts.notApplicable, "selected = applicable + notApplicable");
+    assert.equal(counts.applicable, counts.attempted + counts.skipped + counts.aborted, "applicable = attempted + skipped + aborted");
+    const attempted = counts.pass + counts.withFindings + counts.partial + counts.error
+      + counts.timeout + counts.unavailable + counts.invalidResult + counts.unknown;
+    assert.equal(counts.attempted, attempted, "attempted must equal the sum of terminal outcome counts");
+    assert.equal(counts.completed, counts.pass + counts.withFindings, "completed = pass + withFindings");
+    const selectedStates = counts.pass + counts.withFindings + counts.partial + counts.error
+      + counts.timeout + counts.unavailable + counts.invalidResult + counts.unknown
+      + counts.skipped + counts.aborted + counts.notApplicable;
+    assert.equal(counts.selected, selectedStates, "selected must equal the sum of all terminal states");
+    assert.equal(report.checkOutcomes?.length, counts.selected, "checkOutcomes.length = selected");
+    assert.equal(report.checkErrors?.length, counts.error + counts.timeout + counts.invalidResult, "checkErrors.length = error + timeout + invalidResult");
+    const severityCounts = report.counts ?? {};
+    assert.equal(report.findings?.length, (severityCounts.high ?? 0) + (severityCounts.medium ?? 0) + (severityCounts.info ?? 0), "findings.length = high + medium + info");
+    assert.equal(counts.pass, 0, "a thrown check must never be reported as PASS");
+
+    assert.equal(envelope.codeJson, 3, "an incomplete assessment without high/medium findings must exit 3");
+    assert.equal(envelope.codePlain, 3, "the plain channel must use the same exit 3");
+    assert.doesNotMatch(
+      envelope.plainOut,
+      /Everything is clean|No high or medium issues|(?:health|score)\s*:?\s*\d+\/100|100\/100/i,
+      "no clean or 100/100 verdict is allowed"
+    );
+    assert.match(envelope.plainOut, /assessment:\s*incomplete/i, "plain output must state the assessment is incomplete");
+    assert.match(envelope.plainOut, /score:\s*(withheld|unavailable)/i, "plain output must not print a numeric score");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -290,7 +412,7 @@ test("--ignore counts hidden findings and warns when a pattern matches nothing",
     const res = spawnSync(process.execPath, [bin, "--check", "two", "--ignore", "Alpha", "--plain"], {
       encoding: "utf8", timeout: 60000, env,
     });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 3, res.stderr);
     assert.match(res.stdout, /^# ignored: 1$/m);
     assert.match(res.stdout, /info\t1\tBeta finding/m);
     assert.doesNotMatch(res.stdout, /Alpha finding/);
@@ -298,14 +420,14 @@ test("--ignore counts hidden findings and warns when a pattern matches nothing",
     const json = spawnSync(process.execPath, [bin, "--check", "two", "--ignore", "Alpha", "--json"], {
       encoding: "utf8", timeout: 60000, env,
     });
-    assert.equal(json.status, 0);
+    assert.equal(json.status, 3);
     assert.equal(JSON.parse(json.stdout).ignoredCount, 1);
 
     // A pattern that matches nothing warns on stderr — stale ignores rot silently otherwise.
     const stale = spawnSync(process.execPath, [bin, "--check", "two", "--ignore", "Gamma", "--plain"], {
       encoding: "utf8", timeout: 60000, env,
     });
-    assert.equal(stale.status, 0);
+    assert.equal(stale.status, 3);
     assert.match(stale.stderr, /ignore pattern "Gamma" matched nothing/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -323,7 +445,7 @@ test("--ignore-code matches a dedupeKey-derived code (identity is normalized bef
     const res = spawnSync(process.execPath, [bin, "--check", "dedupeonly", "--ignore-code", "shared-root", "--plain"], {
       encoding: "utf8", timeout: 60000, env,
     });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 3, res.stderr);
     assert.match(res.stdout, /^# ignored: 1$/m);
     assert.doesNotMatch(res.stdout, /Shared root cause/);
   } finally {
@@ -340,12 +462,12 @@ test("--ignore-code matches the slug fallback code (plugin without any code)", (
     );
     const env = { ...process.env, LINUX_DOCTOR_PLUGINS: dir };
     const json = spawnSync(process.execPath, [bin, "--check", "slugger", "--json"], { encoding: "utf8", timeout: 60000, env });
-    assert.equal(json.status, 0, json.stderr);
+    assert.equal(json.status, 3, json.stderr);
     const code = JSON.parse(json.stdout).findings[0].code;
     assert.equal(code, "slugger/a-curious-thing");
 
     const res = spawnSync(process.execPath, [bin, "--check", "slugger", "--ignore-code", code, "--plain"], { encoding: "utf8", timeout: 60000, env });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 3, res.stderr);
     assert.match(res.stdout, /^# ignored: 1$/m);
     assert.doesNotMatch(res.stdout, /A curious thing/);
   } finally {
@@ -381,7 +503,7 @@ test("low-confidence findings get a visible marker in the text report", () => {
     );
     const env = { ...process.env, LINUX_DOCTOR_PLUGINS: dir };
     const res = spawnSync(process.execPath, [bin, "--check", "shaky"], { encoding: "utf8", timeout: 60000, env });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 3, res.stderr);
     assert.match(res.stdout, /Low confidence/);
     const json = spawnSync(process.execPath, [bin, "--check", "shaky", "--json"], { encoding: "utf8", timeout: 60000, env });
     assert.equal(JSON.parse(json.stdout).findings[0].confidence, "low");
@@ -390,11 +512,11 @@ test("low-confidence findings get a visible marker in the text report", () => {
   }
 });
 
-test("--json output is the v1 schema with per-finding check ids and codes", () => {
+test("--json output is the v2 schema with per-finding check ids and codes", () => {
   const res = run("--check", "memory", "--json");
-  assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}`);
+  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
   const data = JSON.parse(res.stdout);
-  assert.equal(data.schemaVersion, 1);
+  assert.equal(data.schemaVersion, 2);
   assert.equal(data.tool, "linvisor");
   assert.equal(typeof data.version, "string");
   assert.equal(typeof data.durationMs, "number");
@@ -408,7 +530,7 @@ test("--html writes a standalone HTML file that contains the report data", () =>
   const htmlPath = join(dir, "report.html");
   try {
     const res = run("--check", "memory", "--html", htmlPath);
-    assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}`);
+    assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
     const html = readFileSync(htmlPath, "utf8");
     assert.ok(html.includes("__DATA__"), "HTML contains embedded data");
     assert.ok(html.includes("linvisor"), "HTML contains the dashboard");
@@ -417,7 +539,7 @@ test("--html writes a standalone HTML file that contains the report data", () =>
     const match = html.match(/window\.__DATA__ = ({.*?});/s);
     assert.ok(match, "embedded data is valid JS");
     const data = JSON.parse(match[1]);
-    assert.equal(data.schemaVersion, 1);
+    assert.equal(data.schemaVersion, 2);
     assert.ok(Array.isArray(data.findings));
     assert.equal(data.system.hostname, "<hostname-redacted>", "--html must not ship the machine hostname");
   } finally {
@@ -446,8 +568,8 @@ test("--ignore-list shows configured patterns", () => {
 
 test("--summary prints a one-liner with score and counts", () => {
   const res = run("--summary");
-  assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}`);
-  assert.match(res.stdout, /^health \d+\/100/);
+  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
+  assert.match(res.stdout, /^assessment=incomplete · score=withheld/);
   // No multi-line output — it's a single line
   assert.equal(res.stdout.trim().split("\n").length, 1);
 });
@@ -593,13 +715,13 @@ test("--summary shows a score delta vs the previous run", () => {
     const json = spawnSync(process.execPath, [bin, "--json"], { encoding: "utf8", timeout: 60000, env });
     const report = JSON.parse(json.stdout);
     const serious = report.findings.some((f) => f.severity === "high" || f.severity === "medium");
-    assert.equal(first.status, serious ? 1 : 0, "exit code follows the findings, not the machine");
-    assert.match(first.stdout, /^health \d+\/100/);
-    assert.doesNotMatch(first.stdout, /delta=/, "first run has no previous score to compare against");
+    assert.equal(first.status, serious ? 1 : 3, "exit code follows canonical findings; incomplete runs exit 3");
+    assert.match(first.stdout, /^assessment=incomplete · score=withheld/);
+    assert.doesNotMatch(first.stdout, /delta=/, "an incomplete run has no comparable score delta");
 
     const second = spawnSync(process.execPath, [bin, "--summary"], { encoding: "utf8", timeout: 60000, env });
     assert.equal(second.status, first.status);
-    assert.match(second.stdout, /delta=[+-]?\d+/, "second run must carry a score delta (which may be +N when the score improved)");
+    assert.doesNotMatch(second.stdout, /delta=/, "incomplete runs must never claim a score delta");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -698,7 +820,7 @@ test("network: fast DNS does NOT produce a slow finding", async () => {
 
 test("--json --profile emits durations as an object (matches the schema)", () => {
   const res = run("--check", "load", "--json", "--profile");
-  assert.ok(res.status === 0 || res.status === 1, `exit ${res.status}`);
+  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
   const data = JSON.parse(res.stdout);
   assert.equal(typeof data.durations, "object");
   assert.ok(!Array.isArray(data.durations), "durations must not be an array");
@@ -708,13 +830,13 @@ test("--json --profile emits durations as an object (matches the schema)", () =>
 test("--exclude-check drops one check and composes with --check", () => {
   // 0 = clean, 1 = findings present; both are valid reports.
   const only = run("--check", "fs,disk", "--exclude-check", "disk", "--json");
-  assert.ok([0, 1].includes(only.status), only.stderr);
+  assert.ok([1, 3].includes(only.status), only.stderr);
   const codes = JSON.parse(only.stdout).findings.map((f) => f.code);
   assert.ok(codes.length > 0);
   assert.ok(codes.every((c) => c.startsWith("fs/")), `only fs expected, got ${codes.join(", ")}`);
 
   const excluded = run("--exclude-check", "fs", "--json");
-  assert.ok([0, 1].includes(excluded.status), excluded.stderr);
+  assert.ok([1, 3].includes(excluded.status), excluded.stderr);
   const none = JSON.parse(excluded.stdout).findings.filter((f) => f.code.startsWith("fs/"));
   assert.deepEqual(none, [], "fs must be absent when excluded");
 });
@@ -736,7 +858,7 @@ test("--check accepts a category name on the command line", () => {
 
 test("--exclude-check accepts a category name too", () => {
   const res = run("--exclude-check", "security", "--json");
-  assert.ok([0, 1].includes(res.status), res.stderr);
+  assert.ok([1, 3].includes(res.status), res.stderr);
   const security = JSON.parse(res.stdout).findings.filter((f) => String(f.code).startsWith("security/"));
   assert.deepEqual(security, [], "security checks must not run when the category is excluded");
 });
@@ -754,8 +876,8 @@ test("--digest preserves incompatible runs but does not compare or hide them", (
     }));
     const res = runEnv({ LINUX_DOCTOR_HISTORY: file, LINUX_DOCTOR_NO_SAVE: "1" }, "--digest");
     assert.equal(res.status, 0);
-    assert.match(res.stdout, /No runs recorded with the current scoring methodology/);
-    assert.match(res.stdout, /2 older run\(s\) are preserved/);
+    assert.match(res.stdout, /No comparable runs recorded/);
+    assert.match(res.stdout, /2 run\(s\) are preserved/);
     assert.doesNotMatch(res.stdout, /No runs stored yet/, "declaring no history would be false");
 
     const asJson = runEnv({ LINUX_DOCTOR_HISTORY: file, LINUX_DOCTOR_NO_SAVE: "1" }, "--digest", "--json");
@@ -773,18 +895,19 @@ test("--history-json keeps raw runs and exposes the comparable subset", () => {
   const file = join(dir, "history.json");
   try {
     writeFileSync(file, JSON.stringify({
-      version: 2,
+      version: 3,
       runs: [
         { at: "2026-11-20T10:00:00Z", score: 60, findings: [] },
-        { at: "2026-11-21T10:00:00Z", score: 92, methodology: 2, findings: [] },
+        { at: "2026-11-21T10:00:00Z", score: 92, methodology: 3, scoreStatus: "AUTHORITATIVE", assessment: { status: "COMPLETE", scopeKind: "FULL" }, findings: [] },
+        { at: "2026-11-22T10:00:00Z", score: null, methodology: 3, scoreStatus: "WITHHELD", assessment: { status: "INCOMPLETE", scopeKind: "FULL" }, findings: [] },
       ],
     }));
     const res = runEnv({ LINUX_DOCTOR_HISTORY: file, LINUX_DOCTOR_NO_SAVE: "1" }, "--history-json");
     assert.equal(res.status, 0);
     const body = JSON.parse(res.stdout);
-    assert.equal(body.runs.length, 2, "raw runs are never deleted from the payload");
-    assert.equal(body.scoringVersion, 2);
-    assert.equal(body.comparableRuns.length, 1, "only the stamped run is plot-comparable");
+    assert.equal(body.runs.length, 3, "raw runs are never deleted from the payload");
+    assert.equal(body.scoringVersion, 3);
+    assert.equal(body.comparableRuns.length, 1, "only the authoritative COMPLETE FULL run is comparable");
     assert.equal(body.comparableRuns[0].score, 92);
   } finally {
     rmSync(dir, { recursive: true, force: true });

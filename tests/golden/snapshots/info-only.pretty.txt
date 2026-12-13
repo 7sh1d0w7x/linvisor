@@ -4,7 +4,6 @@ System: Ubuntu 25.04 · Kernel 6.14.0 · 4 core(s) · up 6h
 
 ✅ No high or medium issues — 1 informational note below.
 STATUS   0 high, 0 medium, 1 info · health 100/100
-TREND    ▇█  last 2 run(s) · 92 → 100 ▲
 SINCE LAST RUN   1 fixed
 Ran 36 check(s) (2 skipped).
 

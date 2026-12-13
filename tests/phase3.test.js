@@ -78,8 +78,9 @@ test("ignore round-trip: add code, add title, list, remove both", () => {
 });
 
 test("cleanStreak: trailing clean runs only", () => {
-  const clean = (i) => ({ at: String(i), score: 100, counts: { high: 0, medium: 0, info: 3 } });
-  const dirty = (i) => ({ at: String(i), score: 60, counts: { high: 1, medium: 2, info: 3 } });
+  const complete = { status: "COMPLETE", scopeKind: "FULL" };
+  const clean = (i) => ({ at: String(i), score: 100, scoreStatus: "AUTHORITATIVE", assessment: complete, counts: { high: 0, medium: 0, info: 3 } });
+  const dirty = (i) => ({ at: String(i), score: 60, scoreStatus: "AUTHORITATIVE", assessment: complete, counts: { high: 1, medium: 2, info: 3 } });
   assert.equal(cleanStreak([]), 0);
   assert.equal(cleanStreak([dirty(1)]), 0);
   assert.equal(cleanStreak([dirty(1), clean(2), clean(3)]), 2);
@@ -89,8 +90,8 @@ test("cleanStreak: trailing clean runs only", () => {
 
 test("healthy state premium: streak line in every text channel", async () => {
   const history = [
-    { at: "a", score: 100, methodology: SCORING_VERSION, counts: { high: 0, medium: 0, info: 1 } },
-    { at: "b", score: 100, methodology: SCORING_VERSION, counts: { high: 0, medium: 0, info: 2 } },
+    { at: "a", score: 100, scoreStatus: "AUTHORITATIVE", methodology: SCORING_VERSION, assessment: { status: "COMPLETE", scopeKind: "FULL" }, counts: { high: 0, medium: 0, info: 1 } },
+    { at: "b", score: 100, scoreStatus: "AUTHORITATIVE", methodology: SCORING_VERSION, assessment: { status: "COMPLETE", scopeKind: "FULL" }, counts: { high: 0, medium: 0, info: 2 } },
   ];
   const opts = { system: { distro: "T", kernel: "k", cores: 1, uptime: "1h" }, score: 100, newCount: 0, fixedCount: 0, unchanged: 0, history };
   const pretty = await renderReport([], { ...opts });

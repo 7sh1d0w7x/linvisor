@@ -21,7 +21,7 @@ export { historyFile };
 export const HISTORY_LIMIT = 50;
 
 /** Wrapper schema version. v2 guarantees per-finding `code`; v1 files predate it. */
-export const HISTORY_VERSION = 2;
+export const HISTORY_VERSION = 3;
 
 /**
  * Version of the scoring *methodology*, not of the file format. 0.9.0 changed
@@ -37,12 +37,52 @@ export const HISTORY_VERSION = 2;
  * baseline, and the report says "first run" once — the honest answer when the
  * previous number was produced by a different definition of a finding.
  */
-export const SCORING_VERSION = 2;
+export const SCORING_VERSION = 3;
 
-/** Runs that can be compared with the current methodology, oldest first. */
+/** Runs written with the current methodology, oldest first. */
 export function compatibleRuns(runs) {
   const list = Array.isArray(runs) ? runs : [];
   return list.filter((r) => Number(r?.methodology) === SCORING_VERSION);
+}
+
+/**
+ * A run is comparable only when it was measured with the current methodology,
+ * carries a numeric score, and (when it has an explicit assessment) was a
+ * COMPLETE FULL run. Incomplete, SUBSET and legacy runs stay in the file but
+ * never feed deltas, streaks or new/fixed claims.
+ */
+export function isComparableRun(run) {
+  if (!run || Number(run.methodology) !== SCORING_VERSION) return false;
+  if (run.identity && run.identity.available !== true) return false;
+  if (run.assessment) {
+    // v3 runs always carry the assessment. Only an authoritative COMPLETE FULL
+    // run may be compared; a withheld null score never is.
+    if (run.assessment.status !== "COMPLETE") return false;
+    if (run.assessment.scopeKind !== "FULL") return false;
+    if (run.scoreStatus && run.scoreStatus !== "AUTHORITATIVE") return false;
+    return typeof run.score === "number" && Number.isFinite(run.score);
+  }
+  // Legacy/test-shaped runs without an assessment keep the old behaviour:
+  // methodology is the only stamp they carry.
+  return run.score === undefined || (typeof run.score === "number" && Number.isFinite(run.score));
+}
+
+/** Comparable runs, oldest first. */
+export function comparableRuns(runs) {
+  const list = Array.isArray(runs) ? runs : [];
+  return list.filter(isComparableRun);
+}
+
+/**
+ * Score-comparable runs for a trend/dashboard: authoritative runs sharing the
+ * most recent run's scoreIdentity. Runs measured over a different check set
+ * are not plotted as one score series.
+ */
+export function scoreComparableRuns(runs) {
+  const list = comparableRuns(runs);
+  const latest = list[list.length - 1];
+  const id = latest?.identity?.scoreIdentity ?? null;
+  return id ? list.filter((r) => r.identity?.scoreIdentity === id) : list;
 }
 
 /**
@@ -100,7 +140,10 @@ export function score(findings) {
 function coerceRun(run) {
   if (!run || typeof run !== "object") return null;
   if (typeof run.at !== "string" || run.at === "") return null;
-  if (typeof run.score !== "number" || !Number.isFinite(run.score)) return null;
+  // v3 may store an honest null score for an incomplete assessment; it is
+  // preserved but never comparable. Older formats still require a number.
+  if (run.score !== null && (typeof run.score !== "number" || !Number.isFinite(run.score))) return null;
+  if (run.score === null && !run.assessment) return null;
   if (!Array.isArray(run.findings)) return null;
   const findings = run.findings.filter(
     (f) => f && typeof f === "object" && (typeof f.code === "string" || typeof f.title === "string")
@@ -166,9 +209,40 @@ export function clearHistory(file = historyFile()) {
   }
 }
 
-/** Score of the most recent previous run, or null when there is no history. */
-export function previousScore(runs) {
-  const list = compatibleRuns(runs);
+/**
+ * Latest COMPLETE run whose evidenceIdentity matches the current run.
+ * Evidence comparison is scoped by identity; a different effective set (or
+ * scope) is not a baseline.
+ */
+export function latestEvidenceRun(runs, evidenceIdentity) {
+  if (typeof evidenceIdentity !== "string" || evidenceIdentity === "") return null;
+  const list = Array.isArray(runs) ? runs : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const r = list[i];
+    if (!r || r.assessment?.status !== "COMPLETE") continue;
+    if (r.identity?.available !== true) continue;
+    if (r.identity?.evidenceIdentity === evidenceIdentity) return r;
+  }
+  return null;
+}
+
+/**
+ * Score of the most recent AUTHORITATIVE run with the same scoreIdentity.
+ * A score measured over a different check set is not comparable.
+ */
+export function previousScore(runs, { scoreIdentity } = {}) {
+  if (typeof scoreIdentity === "string" && scoreIdentity !== "") {
+    const list = Array.isArray(runs) ? runs : [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const r = list[i];
+      if (!r || r.scoreStatus !== "AUTHORITATIVE") continue;
+      if (r.assessment?.status !== "COMPLETE" || r.assessment?.scopeKind !== "FULL") continue;
+      if (r.identity?.scoreIdentity !== scoreIdentity) continue;
+      return typeof r.score === "number" && Number.isFinite(r.score) ? r.score : null;
+    }
+    return null;
+  }
+  const list = comparableRuns(runs);
   const prev = list[list.length - 1];
   if (!prev || typeof prev.score !== "number") return null;
   return prev.score;
@@ -203,7 +277,7 @@ function hadFinding(f, sets) {
  * Returns the full finding objects so callers can badge them.
  */
 export function newFindings(findings, runs) {
-  const list = compatibleRuns(runs);
+  const list = comparableRuns(runs);
   const prev = list[list.length - 1];
   if (!prev || !Array.isArray(prev.findings)) return [];
   const sets = matchSets(prev.findings);
@@ -219,9 +293,15 @@ export function newFindings(findings, runs) {
  * the stable identity so callers can badge current findings without
  * recomputing it.
  */
-export function diffSinceLast(findings, runs) {
-  const list = compatibleRuns(runs);
-  const prev = list[list.length - 1];
+export function diffSinceLast(findings, runs, { evidenceIdentity } = {}) {
+  let prev;
+  if (typeof evidenceIdentity === "string" && evidenceIdentity !== "") {
+    prev = latestEvidenceRun(runs, evidenceIdentity);
+    if (!prev) return { added: [], fixed: [], unchanged: 0, firstRun: true };
+  } else {
+    const list = comparableRuns(runs);
+    prev = list[list.length - 1];
+  }
   // No previous run: nothing can be "unchanged", because unchanged means "also
   // present in the previous run". Returning findings.length here made the very
   // first run print "SINCE LAST RUN 34 unchanged" on a machine with no history —
@@ -271,7 +351,20 @@ export function changeMessage({ newCount = 0, fixedCount = 0 } = {}) {
 export function cleanStreak(runs) {
   let n = 0;
   for (let i = (runs || []).length - 1; i >= 0; i -= 1) {
-    const c = runs[i] && runs[i].counts;
+    const r = runs[i];
+    if (!r) continue;
+    const a = r.assessment;
+    // Incomplete runs reset the streak: the evidence is not there.
+    if (a?.status === "INCOMPLETE") break;
+    // COMPLETE SUBSET and legacy/unknown runs are neutral: they neither add
+    // nor reset, because they are not a full health measurement.
+    if (!a) continue;
+    if (a.scopeKind === "SUBSET") continue;
+    if (a.status !== "COMPLETE") continue;
+    // Only an authoritative COMPLETE FULL run can be clean.
+    if (r.scoreStatus && r.scoreStatus !== "AUTHORITATIVE") continue;
+    if (typeof r.score !== "number") continue;
+    const c = r.counts;
     if (c && c.high === 0 && c.medium === 0) n += 1;
     else break;
   }

@@ -10,10 +10,13 @@ import { SCORING_VERSION } from "../src/history.js";
 
 const parse = (...flags) => parseArgs(["node", "bin/linvisor.js", ...flags]);
 
+/** B2 final gate: only explicit VERIFIED findings may be planned. */
+const planVerified = (findings, opts) => planFixes(findings.map((f) => ({ provenance: "VERIFIED", ...f })), opts);
+
 // ---------- fix.js ----------
 
 test("planFixes: user units get --user commands parsed from evidence", () => {
-  const plan = planFixes([
+  const plan = planVerified([
     {
       id: 1,
       code: "services/failed",
@@ -31,7 +34,7 @@ test("planFixes: user units get --user commands parsed from evidence", () => {
 });
 
 test("planFixes: system units suggest sudo reset-failed only", () => {
-  const plan = planFixes([
+  const plan = planVerified([
     { id: 1, code: "services/failed", severity: "medium", title: "t", detail: "`sshd.service` failed.", evidence: "sshd.service\tsystem" },
   ]);
   const cmds = plan[0].commands.map((c) => c.cmd);
@@ -39,7 +42,7 @@ test("planFixes: system units suggest sudo reset-failed only", () => {
 });
 
 test("planFixes: timers/broken re-arms the timer", () => {
-  const plan = planFixes([
+  const plan = planVerified([
     { id: 1, code: "timers/broken", severity: "medium", title: "t", detail: null, evidence: "dnf-makecache.timer" },
   ]);
   assert.deepEqual(plan[0].commands.map((c) => c.cmd), ["sudo systemctl start 'dnf-makecache.timer'"]);
@@ -47,26 +50,26 @@ test("planFixes: timers/broken re-arms the timer", () => {
 
 test("planFixes: updates/pending follows the package family", () => {
   const f = [{ id: 1, code: "updates/pending", severity: "info", title: "t" }];
-  assert.equal(planFixes(f, { system: { family: "rhel" } })[0].commands[0].cmd, "sudo dnf upgrade");
-  assert.equal(planFixes(f, { system: { family: "debian" } })[0].commands[0].cmd, "sudo apt update && sudo apt upgrade");
-  assert.equal(planFixes(f, { system: { family: "arch" } })[0].commands[0].cmd, "sudo pacman -Syu");
+  assert.equal(planVerified(f, { system: { family: "rhel" } })[0].commands[0].cmd, "sudo dnf upgrade");
+  assert.equal(planVerified(f, { system: { family: "debian" } })[0].commands[0].cmd, "sudo apt update && sudo apt upgrade");
+  assert.equal(planVerified(f, { system: { family: "arch" } })[0].commands[0].cmd, "sudo pacman -Syu");
   // openSUSE has two release models; the variant decides, and without it the
   // catalog stays silent rather than picking a release upgrade by accident.
-  assert.equal(planFixes(f, { system: { family: "suse", id: "opensuse-leap" } })[0].commands[0].cmd, "sudo zypper up");
-  assert.equal(planFixes(f, { system: { family: "suse", id: "opensuse-tumbleweed" } })[0].commands[0].cmd, "sudo zypper dup");
-  assert.equal(planFixes(f, { system: { family: "suse" } }).length, 0);
+  assert.equal(planVerified(f, { system: { family: "suse", id: "opensuse-leap" } })[0].commands[0].cmd, "sudo zypper up");
+  assert.equal(planVerified(f, { system: { family: "suse", id: "opensuse-tumbleweed" } })[0].commands[0].cmd, "sudo zypper dup");
+  assert.equal(planVerified(f, { system: { family: "suse" } }).length, 0);
   // Image-based systems use the transactional updater; unknown families stay silent.
-  assert.equal(planFixes(f, { system: { imageBased: true } })[0].commands[0].cmd, "rpm-ostree upgrade");
-  assert.equal(planFixes(f, { system: {} }).length, 0);
+  assert.equal(planVerified(f, { system: { imageBased: true } })[0].commands[0].cmd, "rpm-ostree upgrade");
+  assert.equal(planVerified(f, { system: {} }).length, 0);
 });
 
 test("planFixes: manual-tier commands are never applyable (reboot)", () => {
-  const plan = planFixes([{ id: 1, code: "reboot/required", severity: "info", title: "t" }]);
+  const plan = planVerified([{ id: 1, code: "reboot/required", severity: "info", title: "t" }]);
   assert.equal(plan[0].commands[0].tier, "manual");
 });
 
 test("planFixes: network/no-route is manual — cycling the link can cut the very session running --fix", () => {
-  const plan = planFixes([{ id: 1, code: "network/no-route", severity: "medium", title: "t" }]);
+  const plan = planVerified([{ id: 1, code: "network/no-route", severity: "medium", title: "t" }]);
   assert.equal(plan[0].commands[0].tier, "manual");
   assert.match(plan[0].commands[0].cmd, /nmcli networking off/);
 });
@@ -78,7 +81,7 @@ test("planFixes: no firewall command for any family — there is no safe univers
   // still reports the firewall state; the remedy is the admin's, not ours.
   for (const family of ["debian", "fedora", "suse", "arch", "alpine", "void", "gentoo"]) {
     assert.deepEqual(
-      planFixes([{ id: 1, code: "security/no-firewall", severity: "info", title: "t" }], { system: { family } }),
+      planVerified([{ id: 1, code: "security/no-firewall", severity: "info", title: "t" }], { system: { family } }),
       [],
       `firewall command offered for ${family}`
     );
@@ -86,12 +89,12 @@ test("planFixes: no firewall command for any family — there is no safe univers
 });
 
 test("planFixes: unknown codes and findings without a catalog entry are skipped", () => {
-  assert.deepEqual(planFixes([{ id: 1, code: "audio/no-output", severity: "medium", title: "t" }]), []);
-  assert.deepEqual(planFixes([]), []);
+  assert.deepEqual(planVerified([{ id: 1, code: "audio/no-output", severity: "medium", title: "t" }]), []);
+  assert.deepEqual(planVerified([]), []);
 });
 
 test("formatPlan: dry run labels itself and never hides the confirmation step", () => {
-  const plan = planFixes([{ id: 1, code: "fstrim/disabled", severity: "medium", title: "t" }]);
+  const plan = planVerified([{ id: 1, code: "fstrim/disabled", severity: "medium", title: "t" }]);
   const out = formatPlan(plan, { dryRun: true });
   assert.match(out, /dry run/);
   assert.match(out, /systemctl enable --now fstrim\.timer/);
@@ -207,7 +210,7 @@ test("parseArgs: --fix, --yes, --interactive and --notify are boolean flags", ()
 });
 
 test("planFixes: hostile finding text cannot escape into a command", () => {
-  const plan = planFixes([
+  const plan = planVerified([
     {
       id: 1,
       code: "services/failed",
@@ -226,7 +229,7 @@ test("planFixes: hostile finding text cannot escape into a command", () => {
 });
 
 test("planFixes: fedora-family updates map to dnf upgrade (rhel was unreachable)", () => {
-  const plan = planFixes([{ id: 1, code: "updates/pending", severity: "medium", title: "t" }], { system: { family: "fedora" } });
+  const plan = planVerified([{ id: 1, code: "updates/pending", severity: "medium", title: "t" }], { system: { family: "fedora" } });
   assert.deepEqual(plan[0].commands.map((c) => c.cmd), ["sudo dnf upgrade"]);
   assert.equal(plan[0].commands[0].tier, "apply");
 });

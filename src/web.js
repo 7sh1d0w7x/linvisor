@@ -12,7 +12,7 @@ import { addIgnore, addIgnoreCode, removeIgnore, removeIgnoreCode } from "./igno
 import { loadConfig, configFile } from "./config.js";
 import { DEFAULT_THRESHOLDS, coerceThreshold } from "./thresholds.js";
 import { timerStatus } from "./units.js";
-import { clearHistory, compatibleRuns } from "./history.js";
+import { clearHistory, scoreComparableRuns } from "./history.js";
 import { shq } from "./utils.js";
 
 /**
@@ -149,7 +149,7 @@ export async function startWeb({ collect, history = () => [], checkList = async 
       const runs = history();
       // Raw runs stay in the payload; the dashboard plots the comparable
       // subset so a scoring-methodology change is not drawn as progress.
-      res.end(JSON.stringify({ runs, comparableRuns: compatibleRuns(runs) }));
+      res.end(JSON.stringify({ runs, comparableRuns: scoreComparableRuns(runs) }));
       return;
     }
     if (url.pathname === "/api/checks" && req.method === "GET") {

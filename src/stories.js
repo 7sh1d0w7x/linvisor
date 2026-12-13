@@ -98,6 +98,9 @@ function buildStory(story, members) {
     fix: worst.fix ?? null,
     confidence: worst.confidence ?? "high",
     check: worst.check,
+    // A story is only as verified as its weakest member: folding must not
+    // launder an unverified finding into a verified one.
+    provenance: members.every((m) => m.provenance === "VERIFIED") ? "VERIFIED" : "UNVERIFIED",
     children: members.map(({ id, ...rest }) => rest),
   };
 }

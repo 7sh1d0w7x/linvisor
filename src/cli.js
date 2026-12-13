@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { readFileSync, writeFileSync } from "node:fs";
 import { atomicWrite } from "./fsx.js";
-import { run, runPool, lines, withDeadline, setDebug } from "./utils.js";
+import { run, runPool, lines, setDebug } from "./utils.js";
 import { envValue } from "./env.js";
+import { classifyOutcome, buildAssessment, checkFingerprint } from "./assessment.js";
+import { resolveEvidenceIdentity, catalogFingerprint } from "./identity.js";
+import { buildDiagnosticVerdict } from "./verdict.js";
 import { normalizeFindings, invalidFindings } from "./findings.js";
 import { checks as CHECKS } from "./checks/index.js";
 import { systemInfo } from "./checks/system.js";
@@ -16,7 +19,7 @@ import { renderMarkdown } from "./markdown.js";
 import { aiSummary } from "./llm.js";
 import { pushReport, validatePushUrl, redactUrl } from "./fleet.js";
 import { startWeb } from "./web.js";
-import { score, scoreBreakdown, loadHistory, diffSinceLast, saveRun, previousScore, changeMessage, isHistoryDisabled, compatibleRuns, cleanStreak, SCORING_VERSION } from "./history.js";
+import { score, scoreBreakdown, loadHistory, diffSinceLast, saveRun, previousScore, changeMessage, isHistoryDisabled, compatibleRuns, comparableRuns, scoreComparableRuns, latestEvidenceRun, cleanStreak, SCORING_VERSION } from "./history.js";
 import { buildSupportBundle, writeSupportBundle, supportMessage, scrub, scrubFinding, scrubDeep } from "./support.js";
 import { createRecorder, recordPath } from "./record.js";
 import { loadIgnore, loadIgnoreCodes, isIgnored, isCodeIgnored, addIgnore, addIgnoreCode, removeIgnore, removeIgnoreCode } from "./ignore.js";
@@ -46,6 +49,246 @@ const RUN_CONCURRENCY = 4;
 // (one per device/timer/pool) must not be able to stretch a run unboundedly;
 // on expiry it is recorded in checkErrors and the run continues.
 const CHECK_DEADLINE_MS = 45000;
+
+/**
+ * B2.1: tag applied to the deadline rejection. utils.withDeadline() rejects
+ * with a plain Error whose only timeout signal is its message; inferring a
+ * state from error text is not allowed, and tagging the error there is outside
+ * this slice's file scope. The check deadline therefore stays here with the
+ * same cap and the same message, and the rejection carries this tag so the
+ * pipeline can distinguish "the deadline fired" from "the check threw" without
+ * parsing anything.
+ */
+const CHECK_DEADLINE = Symbol("check deadline");
+
+/** Run one check under the wall-clock cap, tagging a real deadline expiry. */
+async function runWithinCheckDeadline(c, ctx) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() => c.run(ctx)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`check ${c.id} timed out after ${Math.round(CHECK_DEADLINE_MS / 1000)}s`);
+          err[CHECK_DEADLINE] = true;
+          reject(err);
+        }, CHECK_DEADLINE_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Split one check's findings into structurally valid and invalid ones.
+ * Identity is normalized exactly like the report pipeline (check id, then
+ * explicit code / dedupeKey / slug) before shape validation, so an invalid
+ * sibling is counted and dropped without erasing the valid ones.
+ */
+function splitValidFindings(c, findings, provenance) {
+  const valid = [];
+  let invalidFindingCount = 0;
+  for (const raw of findings) {
+    const normalized = normalizeFindings([{ ...raw, check: c.id }])[0];
+    if (invalidFindings([normalized]).length > 0) invalidFindingCount += 1;
+    else valid.push({ ...normalized, provenance });
+  }
+  return { valid, invalidFindingCount };
+}
+
+/** Attach the producing check and the evidence provenance to a finding. */
+function mapCheckFindings(c, findings, provenance) {
+  return (findings ?? []).map((f) => ({ ...f, check: c.id, provenance }));
+}
+
+/**
+ * B2.1 per-check outcome capture, tightened by B2.3-R1.
+ *
+ * A legacy array carries findings but no completeness claim, so it classifies
+ * as UNKNOWN even when empty. An explicit PASS/FINDINGS envelope is a
+ * completeness claim and is audited before it can reach buildAssessment():
+ *
+ *   - the producing check must carry full contract metadata
+ *     (contractVersion/detectionVersion), because an unaudited claim cannot
+ *     become authoritative;
+ *   - `evidence.requiredComplete` (the core's actual field) must be exactly
+ *     true; a missing/false claim is PARTIAL, not COMPLETE;
+ *   - findings must be an array, structurally valid, and consistent with the
+ *     declared state (PASS has none, FINDINGS has at least one);
+ *   - malformed individual findings are INVALID_FINDING/INVALID_RESULT; their
+ *     valid siblings survive as UNVERIFIED.
+ *
+ * Unsupported claims use existing outcome vocabulary: INVALID_RESULT for a
+ * contract violation or malformed finding, PARTIAL/PARTIAL_EVIDENCE only for
+ * incomplete evidence. No score reason is invented here.
+ */
+function captureOutcome(c, result) {
+  if (Array.isArray(result)) {
+    // A legacy array makes no completeness claim: its findings are UNVERIFIED
+    // even when the producing check has contract metadata. Malformed siblings
+    // are a result-level INVALID_FINDING, while valid siblings survive.
+    const { valid, invalidFindingCount } = splitValidFindings(c, result, "UNVERIFIED");
+    const mapped = mapCheckFindings(c, result, "UNVERIFIED");
+    if (invalidFindingCount > 0) {
+      return {
+        outcome: classifiedOutcome(c, "INVALID_RESULT", "INVALID_FINDING",
+          valid, invalidFindingCount),
+        findings: mapped,
+        invalidResult: true,
+        invalidMessage: `returned ${invalidFindingCount} malformed finding(s)`,
+      };
+    }
+    const outcome = classifyOutcome({ check: c, result });
+    return {
+      outcome: { ...outcome, findings: valid, findingsCount: valid.length, invalidFindingCount: 0 },
+      // The array still flows through the existing normalize/validate/ignore/
+      // dedupe/story pipeline, which owns the report's finding shape.
+      findings: mapped,
+      invalidResult: false,
+    };
+  }
+
+  if (result === null || typeof result !== "object") {
+    return {
+      outcome: classifyOutcome({ check: c, result: null }),
+      findings: [],
+      invalidResult: true,
+    };
+  }
+
+  let outcome = null;
+  try {
+    outcome = classifyOutcome({ check: c, result });
+  } catch {
+    // A malformed envelope (unknown reason code, bad findings array) is an
+    // invalid return value, not a thrown check.
+    outcome = null;
+  }
+  if (!outcome || outcome.state === "INVALID_RESULT") {
+    const declared = result.findings;
+    const shapeValid = declared === undefined || Array.isArray(declared);
+    const split = shapeValid ? splitValidFindings(c, declared ?? [], "UNVERIFIED") : { valid: [], invalidFindingCount: 0 };
+    const mapped = shapeValid ? mapCheckFindings(c, declared, "UNVERIFIED") : [];
+    return invalidEnvelope(c, "INVALID_RETURN_TYPE", split.valid, mapped,
+      "returned an invalid outcome envelope", split.invalidFindingCount);
+  }
+  return captureEnvelope(c, result, outcome);
+}
+
+/** Build a non-authoritative outcome with an existing core reason code. */
+function classifiedOutcome(c, state, reasonCode, findings, invalidFindingCount, requiredComplete) {
+  return classifyOutcome({
+    check: c,
+    result: {
+      state,
+      reasons: reasonCode ? [{ code: reasonCode }] : [],
+      findings,
+      invalidFindingCount,
+      ...(requiredComplete === undefined ? {} : { evidence: { requiredComplete } }),
+    },
+  });
+}
+
+function invalidEnvelope(c, reasonCode, valid, mapped, message, invalidFindingCount = 0) {
+  return {
+    outcome: classifiedOutcome(c, "INVALID_RESULT", reasonCode,
+      valid.map((f) => ({ ...f, provenance: "UNVERIFIED" })), invalidFindingCount),
+    findings: mapped.map((f) => ({ ...f, provenance: "UNVERIFIED" })),
+    invalidResult: true,
+    invalidMessage: message,
+  };
+}
+
+/**
+ * Audit an explicit envelope that declares PASS or FINDINGS. Non-completion
+ * states are trusted as data (they cannot make an assessment COMPLETE) and
+ * their valid findings are preserved.
+ */
+function captureEnvelope(c, result, outcome) {
+  const claimsComplete = outcome.state === "PASS" || outcome.state === "FINDINGS";
+  const declared = result.findings;
+  const shapeValid = declared === undefined || Array.isArray(declared);
+  const split = shapeValid
+    ? splitValidFindings(c, declared ?? [], claimsComplete ? "VERIFIED" : "UNVERIFIED")
+    : { valid: [], invalidFindingCount: 0 };
+  const mapped = shapeValid
+    ? mapCheckFindings(c, declared, claimsComplete ? "VERIFIED" : "UNVERIFIED")
+    : [];
+
+  if (!claimsComplete) {
+    return {
+      outcome: { ...outcome, findings: split.valid, findingsCount: split.valid.length, invalidFindingCount: split.invalidFindingCount },
+      findings: mapped,
+      invalidResult: false,
+    };
+  }
+
+  // 1. Applicable metadata: the same contract identity uses.
+  let metadataError = null;
+  try {
+    checkFingerprint(c);
+  } catch (err) {
+    metadataError = err.message;
+  }
+  if (metadataError) {
+    return invalidEnvelope(c, "INVALID_RETURN_TYPE", split.valid, mapped,
+      `${outcome.state} envelope without audited check metadata: ${metadataError}`,
+      split.invalidFindingCount);
+  }
+  // 2. Finding shape and provenance (check identity is forced above).
+  if (!shapeValid) {
+    return invalidEnvelope(c, "INVALID_FINDING", split.valid, mapped,
+      `${outcome.state} envelope with non-array findings`, split.invalidFindingCount);
+  }
+  // 3. Malformed siblings are an invalid result, not partial evidence.
+  // PARTIAL is reserved for incomplete evidence (requiredComplete !== true).
+  if (split.invalidFindingCount > 0) {
+    return invalidEnvelope(c, "INVALID_FINDING", split.valid, mapped,
+      `${outcome.state} envelope contained ${split.invalidFindingCount} malformed finding(s)`,
+      split.invalidFindingCount);
+  }
+  // 4. State/findings consistency.
+  if (outcome.state === "PASS" && split.valid.length > 0) {
+    return invalidEnvelope(c, "INVALID_FINDING", split.valid, mapped,
+      "PASS envelope declared findings");
+  }
+  if (outcome.state === "FINDINGS" && split.valid.length === 0) {
+    return invalidEnvelope(c, "INVALID_FINDING", split.valid, mapped,
+      "FINDINGS envelope contained no valid finding", split.invalidFindingCount);
+  }
+  // 5. Required evidence completeness is the only PARTIAL source: findings
+  // themselves are structurally valid here, the evidence claim is not.
+  if (result.evidence?.requiredComplete !== true) {
+    return {
+      outcome: classifiedOutcome(c, "PARTIAL", "PARTIAL_EVIDENCE",
+        split.valid.map((f) => ({ ...f, provenance: "UNVERIFIED" })), 0, false),
+      findings: mapped.map((f) => ({ ...f, provenance: "UNVERIFIED" })),
+      invalidResult: false,
+    };
+  }
+  return {
+    outcome: { ...outcome, findings: split.valid, findingsCount: split.valid.length, invalidFindingCount: 0, evidenceComplete: true },
+    findings: mapped,
+    invalidResult: false,
+  };
+}
+
+/** Human-readable shape of an invalid check result, for checkErrors. */
+function describeResult(result) {
+  if (result === null) return "null";
+  if (Array.isArray(result)) return "array";
+  return typeof result;
+}
+
+/** Public checkErrors are a message, never a raw error object or a stack. */
+function sanitizeErrorMessage(message) {
+  return String(message ?? "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+}
 
 /** Group checks by category, preserving first-appearance order. */
 function groupByCategory(checks) {
@@ -144,7 +387,14 @@ export function starterConfig() {
 function jsonOptions(r, extra = {}) {
   return {
     generatedAt: r.generatedAt,
+    // Numeric only when the internal verdict is authoritative; otherwise null.
     score: r.score,
+    scoreStatus: r.scoreStatus,
+    scoreReasons: r.scoreReasons,
+    assessment: r.assessment,
+    checkOutcomes: r.checkOutcomes,
+    identity: r.identity,
+    catalogVersion: r.catalogVersion,
     // Per-finding penalties — the score's arithmetic, auditable in every channel.
     scoreBreakdown: r.scoreBreakdown,
     scoreDelta: r.scoreDelta,
@@ -183,11 +433,24 @@ function jsonOptions(r, extra = {}) {
  * skips, ignore rules, dedupe — instead of a reimplementation that would drift.
  * `run`, `system` and `profile` default to the real probes.
  */
-export async function collectReport({ checkIds, excludeCheckIds = [], checks, ignorePatterns, ignoreCodes, thresholds, skipStaleIgnoreWarning = false, run: runFn = run, system: injectedSystem, profile: injectedProfile }) {
+export async function collectReport({ checkIds = [], excludeCheckIds = [], checks, ignorePatterns, ignoreCodes, thresholds, skipStaleIgnoreWarning = false, run: runFn = run, system: injectedSystem, profile: injectedProfile }) {
   const [system, profile] =
     injectedSystem && injectedProfile ? [injectedSystem, injectedProfile] : await Promise.all([systemInfo(), detectProfile()]);
   const cctx = { run: runFn, osRelease: system.osRelease, dist: detectDistro(system.osRelease), thresholds, profile };
-  const selected = applicableChecks(checkIds, profile.kind, checks, excludeCheckIds);
+  const catalog = checks ?? CHECKS;
+  // Deterministic catalog provenance: sorted (id, category) pairs. Independent
+  // of the effective set, evidence identity and score identity.
+  const catalogVersion = catalogFingerprint(catalog);
+  // B2.1-R1: selection runs over the COMPLETE registered catalog, before
+  // applicability. --check narrows the selection to the requested ids;
+  // --exclude-check always wins over a request. Applicability is applied to
+  // the resulting selection afterwards, so an inapplicable selected check
+  // gets a terminal NOT_APPLICABLE outcome instead of disappearing from the
+  // assessment accounting.
+  const requestedIds = new Set(expandCheckTokens(checkIds, catalog));
+  const excludedIds = new Set(expandCheckTokens(excludeCheckIds, catalog));
+  const pool = requestedIds.size > 0 ? catalog.filter((c) => requestedIds.has(c.id)) : catalog;
+  const selection = pool.filter((c) => !excludedIds.has(c.id));
   // Atomic/immutable systems (Bazzite, Silverblue, rpm-ostree, bootc): some
   // checks draw conclusions that are false positives there (e.g. comparing the
   // booted kernel against /boot). They declare `skipOnAtomic`, and we drop them
@@ -195,7 +458,22 @@ export async function collectReport({ checkIds, excludeCheckIds = [], checks, ig
   // nothing — so the skip is visible in the report and JSON. Computed before
   // the run pool so `selectedChecks` is the list actually executed.
   const atomic = !!system.immutable;
-  const { selected: selectedChecks, skipped: skippedChecks } = skippedOnAtomic(selected, atomic);
+  // B2.1: every selected check gets exactly one terminal outcome, including
+  // the ones that cannot run here. A selected check that is not applicable to
+  // this machine kind is NOT_APPLICABLE_PROFILE; a check that applies but is
+  // meaningless on an atomic system is NOT_APPLICABLE_ATOMIC. Neither is
+  // executed and neither may masquerade as a pass with no findings.
+  const applicable = selection.filter((c) => c.appliesTo.includes(profile.kind));
+  const notApplicable = new Map();
+  for (const c of selection) {
+    if (!c.appliesTo.includes(profile.kind)) notApplicable.set(c.id, "NOT_APPLICABLE_PROFILE");
+  }
+  const { selected: selectedChecks, skipped: skippedChecks } = skippedOnAtomic(applicable, atomic);
+  for (const s of skippedChecks) notApplicable.set(s.id, "NOT_APPLICABLE_ATOMIC");
+  const outcomeByCheck = new Map();
+  for (const [id, reason] of notApplicable) {
+    outcomeByCheck.set(id, classifyOutcome({ check: { id }, result: { state: "NOT_APPLICABLE", reasons: [{ code: reason }] } }));
+  }
   const checkDurations = [];
   const checkErrors = [];
   // Checks that ask the package manager share one lock: `updates`, `orphans`
@@ -209,12 +487,36 @@ export async function collectReport({ checkIds, excludeCheckIds = [], checks, ig
     // A check that throws must never take down the whole report: it is
     // recorded in checkErrors and the run continues without it.
     try {
-      const execute = () => withDeadline(() => c.run(cctx), CHECK_DEADLINE_MS, `check ${c.id}`);
-      const out = (await (PKG_CHECKS.has(c.id) ? pkgLock.run(execute) : execute())).map((f) => ({ ...f, check: c.id }));
+      const execute = () => runWithinCheckDeadline(c, cctx);
+      const raw = await (PKG_CHECKS.has(c.id) ? pkgLock.run(execute) : execute());
+      const captured = captureOutcome(c, raw);
       checkDurations.push({ check: c.id, ms: Date.now() - t0 });
-      return out;
+      outcomeByCheck.set(c.id, captured.outcome);
+      if (captured.invalidResult) {
+        // An invalid return type used to surface as a thrown TypeError; report
+        // it as data so a broken plugin is visible instead of silently absent.
+        checkErrors.push({
+          check: c.id,
+          error: sanitizeErrorMessage(
+            captured.invalidMessage
+            ?? `returned an invalid result (expected an array of findings, got ${describeResult(raw)})`),
+          reasonCode: captured.outcome.reasons[0]?.code ?? "INVALID_RETURN_TYPE",
+        });
+      }
+      return captured.findings;
     } catch (err) {
-      checkErrors.push({ check: c.id, error: err && err.message ? err.message : String(err) });
+      const timedOut = err?.[CHECK_DEADLINE] === true;
+      // A thrown falsy value (throw null / 0 / "") is still a throw: wrap it so
+      // the core's `if (error)` branch cannot misread it as a bad return value.
+      const thrown = timedOut ? undefined : (err || new Error(String(err)));
+      outcomeByCheck.set(c.id, classifyOutcome({ check: c, error: thrown, timedOut }));
+      // Every failed attempt stays visible in checkErrors, timeouts included —
+      // the outcome state is what distinguishes ERROR from TIMEOUT.
+      checkErrors.push({
+        check: c.id,
+        error: sanitizeErrorMessage(err && err.message ? err.message : String(err)),
+        reasonCode: timedOut ? "CHECK_DEADLINE" : "CHECK_THREW",
+      });
       checkDurations.push({ check: c.id, ms: Date.now() - t0 });
       return [];
     }
@@ -242,6 +544,62 @@ export async function collectReport({ checkIds, excludeCheckIds = [], checks, ig
     // terminal has always shown it, the JSON did not (issue #42). Attaching it
     // here gives --json, --html and the dashboard the same answer.
     .map((f) => ({ ...f, urgency: urgencyOf(f), story: storyOf(f.code) }));
+  // B2.1-R1 assessment lifecycle. `catalogued` is the complete registered
+  // catalog, not a profile-filtered one: selection happens first, applicability
+  // second. A FULL run therefore selects the whole catalog (inapplicable checks
+  // get NOT_APPLICABLE), SUBSET runs count what the user did not request, and
+  // an explicit exclusion overrides a request. These fields stay on the
+  // internal report object; no renderer emits them yet, so every existing
+  // output channel keeps its current shape.
+  const selectedIds = selection.map((c) => c.id);
+  const outcomes = selectedIds.map((id) => outcomeByCheck.get(id));
+  // Reconcile checkErrors with the outcomes: a check that declares ERROR,
+  // TIMEOUT or INVALID_RESULT in an envelope must still be visible in the
+  // public list, and checkErrors.length must equal those outcome counts.
+  for (const outcome of outcomes) {
+    if (!["ERROR", "TIMEOUT", "INVALID_RESULT"].includes(outcome.state)) continue;
+    if (checkErrors.some((e) => e.check === outcome.check)) continue;
+    checkErrors.push({
+      check: outcome.check,
+      error: sanitizeErrorMessage(`check declared ${outcome.state}${outcome.reasons[0]?.code ? ` (${outcome.reasons[0].code})` : ""}`),
+      reasonCode: outcome.reasons[0]?.code ?? "CHECK_THREW",
+    });
+  }
+  const explicitlyExcluded = catalog.filter((c) => excludedIds.has(c.id)).length;
+  const scopeKind = checkIds.length || excludeCheckIds.length ? "SUBSET" : "FULL";
+  const assessment = buildAssessment({
+    catalogued: catalog.length,
+    selectedIds,
+    outcomes,
+    unrequested: catalog.length - selectedIds.length - explicitlyExcluded,
+    explicitlyExcluded,
+    scopeKind,
+  });
+  // B2.2 evidence identity. Computed from the effective applicable set only
+  // (selectedChecks: profile-applicable, atomic policy applied) — never from
+  // the catalog, so an unrelated check cannot move evidence or score identity.
+  // Version resolution is fatal when a registry key is absent; missing legacy
+  // check metadata yields an unavailable identity instead of a crash or a
+  // fabricated fingerprint. Internal for now: no renderer emits it.
+  const identity = resolveEvidenceIdentity({
+    profileId: profile.kind,
+    systemClass: atomic ? "atomic" : "mutable",
+    scopeKind,
+    checks: selectedChecks,
+  });
+  // B2.3 single internal verdict. Exit precedence uses the CANONICAL pre-story
+  // findings; scoring/breakdown keep the approved displayed-findings semantics
+  // (stories retain worst severity, so the authoritative score matches what the
+  // public channels compute). Score arithmetic stays in history.js; score
+  // authorization stays in the Assessment Core.
+  const verdict = buildDiagnosticVerdict({
+    assessment,
+    identity,
+    outcomes,
+    canonicalFindings: identified,
+    score: score(findings),
+    scoreBreakdown: scoreBreakdown(findings),
+  });
   // Tell the user when an ignore pattern is stale — a silent no-op means
   // the pattern will rot unnoticed as finding titles change. Skipped in web
   // mode: the dashboard re-runs checks constantly and would spam the log.
@@ -252,15 +610,20 @@ export async function collectReport({ checkIds, excludeCheckIds = [], checks, ig
       }
     }
   }
-  // selectedChecks (computed above) replaces selected for the run count;
-  // selected is kept only so appliesTo-based checksSkipped can be computed.
+  // selectedChecks (computed above) is what actually runs; `applicable` is the
+  // selection after the profile gate, kept only for the legacy checksSkipped
+  // count (which must not change in the public report).
   const checksRun = selectedChecks.length;
-  const checksSkipped = checkIds.length || excludeCheckIds.length ? 0 : checks.length - selected.length;
+  const checksSkipped = checkIds.length || excludeCheckIds.length ? 0 : catalog.length - applicable.length;
   const checksAtomicSkipped = skippedChecks.length;
   return {
     generatedAt: new Date().toISOString(),
     system: { ...system, kind: profile.kind },
     findings,
+    // B2.1-R1 internal surface: the validated, deduplicated, non-ignored set
+    // BEFORE story aggregation. Downstream score/exit integration must use
+    // this set, never the story-folded display findings above.
+    canonicalFindings: identified,
     checkDurations,
     checkErrors,
     ignoredCount: all.length - kept.length,
@@ -268,6 +631,22 @@ export async function collectReport({ checkIds, excludeCheckIds = [], checks, ig
     checksSkipped,
     checksAtomicSkipped,
     skippedChecks,
+    // B2.1 internal surface: one terminal outcome per selected check, plus the
+    // reconciliation the next slices consume. Renderers cherry-pick their
+    // fields, so adding these here does not change --json/--html/--md/plain,
+    // the dashboard payload, history, or the JSON schema.
+    checkOutcomes: outcomes,
+    assessment,
+    // B2.2: profile/applicability versions plus the effective-set identity
+    // (or an explicit unavailable record). Catalog provenance stays in
+    // assessment.counts and is not an identity input.
+    identity,
+    // B2.3: authoritative score (or fail-closed null), exact frozen reasons,
+    // and the canonical-findings exit code. Internal until history/public
+    // consumers can consume a withheld score coherently.
+    verdict,
+    // Deterministic catalog provenance: independent of evidence/score identity.
+    catalogVersion,
   };
 }
 
@@ -693,15 +1072,15 @@ function printIgnoreLists(titles, codes) {
   if (args.digest) {
     const { buildDigest, renderDigest } = await import("./digest.js");
     const allRuns = loadHistory();
-    const comparable = compatibleRuns(allRuns);
-    const d = buildDigest(comparable);
-    const incompatibleRuns = allRuns.length - comparable.length;
+    const usable = scoreComparableRuns(allRuns);
+    const d = buildDigest(usable);
+    const incompatibleRuns = allRuns.length - usable.length;
     if (args.json) {
       console.log(JSON.stringify({ ...d, incompatibleRuns }, null, 2));
     } else if (d.runs === 0 && allRuns.length > 0) {
       // Keep the old runs, but do not call them "no history": the file has
       // them, their scores just came from a different definition of a finding.
-      console.log(`No runs recorded with the current scoring methodology. ${incompatibleRuns} older run(s) are preserved, but their scores are not comparable and are not used. Run linvisor once to start a new baseline.`);
+      console.log(`No comparable runs recorded. ${incompatibleRuns} run(s) are preserved but not used (legacy methodology or incomplete assessment). Run linvisor once to start a new baseline.`);
     } else {
       console.log(renderDigest(d));
     }
@@ -712,7 +1091,7 @@ function printIgnoreLists(titles, codes) {
     const runs = loadHistory();
     // Raw runs stay available; the dashboard uses the comparable subset so a
     // scoring-methodology change is not drawn as progress.
-    console.log(JSON.stringify({ runs, scoringVersion: SCORING_VERSION, comparableRuns: compatibleRuns(runs) }));
+    console.log(JSON.stringify({ runs, scoringVersion: SCORING_VERSION, compatibleRuns: compatibleRuns(runs), comparableRuns: scoreComparableRuns(runs) }));
     return 0;
   }
 
@@ -825,26 +1204,39 @@ function printIgnoreLists(titles, codes) {
   // Defined before the --daemon branch: the agent loop calls it every cycle.
   const attachHistory = (data, { save = true } = {}) => {
     const historyOff = isHistoryDisabled({ cliFlag: args.noHistory });
-    const sc = score(data.findings);
     const counts = Object.fromEntries(countBySeverity(data.findings).map(({ severity, count }) => [severity, count]));
+    const verdict = data.verdict ?? {};
+    const assessment = data.assessment ?? null;
+    const authoritative = verdict.authoritative === true;
+    const sc = authoritative ? verdict.score : null;
+    const scoreBreakdownValue = authoritative ? verdict.scoreBreakdown : [];
+    const scoreStatus = verdict.scoreStatus ?? "UNAVAILABLE";
+    const scoreReasons = verdict.scoreReasons ?? [];
+    const subset = assessment?.scopeKind === "SUBSET";
+    const complete = assessment?.status === "COMPLETE";
+    const evidenceIdentity = data.identity?.available === true ? data.identity.evidenceIdentity : null;
+    const scoreIdentity = data.identity?.available === true ? data.identity.scoreIdentity : null;
+    const base = {
+      ...data,
+      score: sc,
+      scoreStatus,
+      scoreReasons,
+      scoreBreakdown: scoreBreakdownValue,
+      counts,
+    };
 
-    // History off (--no-history / LINVISOR_NO_HISTORY) or a subset run
-    // (--check): neither moves history forward nor claims new/fixed. Both stay
-    // predictable — a clean, neutral report with historyDisabled flagged only
-    // when history was explicitly turned off.
-    if (historyOff || args.checkIds.length > 0) {
+    // History off (--no-history / LINVISOR_NO_HISTORY): no read, no write,
+    // no comparison.
+    if (historyOff) {
       return {
-        ...data,
-        score: sc,
-        scoreBreakdown: scoreBreakdown(data.findings),
+        ...base,
         scoreDelta: null,
         previousScore: null,
-        counts,
         newCount: 0,
         fixedCount: 0,
         unchanged: 0,
-        diffSinceLast: { added: [], fixed: [], unchanged: 0 },
-        historyDisabled: historyOff,
+        diffSinceLast: { added: [], fixed: [], unchanged: 0, firstRun: false },
+        historyDisabled: true,
         changeMessage: null,
         historyRuns: [],
         cleanStreak: 0,
@@ -854,12 +1246,17 @@ function printIgnoreLists(titles, codes) {
     }
 
     const runs = loadHistory();
-    const prevSc = previousScore(runs);
-    const scoreDelta = typeof sc === "number" && typeof prevSc === "number" ? sc - prevSc : null;
+    // Evidence comparison and score comparison are deliberately separate:
+    // findings compare only against a COMPLETE run with the same evidence
+    // identity; score deltas only against an AUTHORITATIVE run with the same
+    // score identity.
+    const prevEvidence = complete && evidenceIdentity ? latestEvidenceRun(runs, evidenceIdentity) : null;
+    const prevSc = authoritative ? previousScore(runs, { scoreIdentity }) : null;
+    const scoreDelta = authoritative && typeof sc === "number" && typeof prevSc === "number" ? sc - prevSc : null;
+    const diff = complete && evidenceIdentity
+      ? diffSinceLast(data.findings, runs, { evidenceIdentity })
+      : { added: [], fixed: [], unchanged: 0, firstRun: false };
 
-    const diff = diffSinceLast(data.findings, runs);
-    const comparable = compatibleRuns(runs);
-    const prevAt = comparable.length ? comparable[comparable.length - 1].at : null;
     // LINVISOR_NO_SAVE is set by the desktop shell: its dashboard polls
     // /report every 20s, and every poll recording a history entry would churn
     // the new/fixed story. Polls still READ history (the diff stays honest),
@@ -868,8 +1265,29 @@ function printIgnoreLists(titles, codes) {
       saveRun({
         at: new Date().toISOString(),
         score: sc,
+        scoreStatus,
+        scoreReasons,
+        assessment,
+        catalogVersion: data.catalogVersion ?? null,
+        identity: data.identity ? {
+          available: data.identity.available,
+          profileId: data.identity.profileId,
+          profileVersion: data.identity.profileVersion,
+          systemClass: data.identity.systemClass,
+          applicabilityPolicyVersion: data.identity.applicabilityPolicyVersion,
+          scopeKind: data.identity.scopeKind,
+          setFingerprint: data.identity.setFingerprint ?? null,
+          evidenceIdentity: data.identity.evidenceIdentity ?? null,
+          scoreIdentity: data.identity.scoreIdentity ?? null,
+          selectedSetHash: data.identity.selectedSetHash ?? null,
+        } : null,
         counts,
-        findings: data.findings.map((f) => ({ code: f.code, severity: f.severity, title: f.title })),
+        findings: data.findings.map((f) => ({
+          code: f.code,
+          severity: f.severity,
+          title: f.title,
+          provenance: f.provenance ?? "UNVERIFIED",
+        })),
       });
     }
     // Match by stable code, not title — volatile titles ("3 services failed"
@@ -877,23 +1295,27 @@ function printIgnoreLists(titles, codes) {
     const addedKeys = new Set(diff.added.map((f) => f.code));
     const curClean = counts.high === 0 && counts.medium === 0;
     return {
-      ...data,
-      score: sc,
-      scoreBreakdown: scoreBreakdown(data.findings),
+      ...base,
       scoreDelta,
-      previousScore: prevSc,
+      previousScore: authoritative ? prevSc : null,
       counts,
       newCount: diff.added.length,
       fixedCount: diff.fixed.length,
       unchanged: diff.unchanged,
-      lastRunAt: prevAt,
+      lastRunAt: prevEvidence?.at ?? null,
       diffSinceLast: diff,
       historyDisabled: false,
-      changeMessage: changeMessage({ newCount: diff.added.length, fixedCount: diff.fixed.length }),
+      changeMessage: complete
+        ? changeMessage({ newCount: diff.added.length, fixedCount: diff.fixed.length })
+        : null,
       historyRuns: runs,
-      cleanStreak: curClean ? cleanStreak(comparable) + 1 : 0,
+      // Incomplete resets; COMPLETE SUBSET is neutral (no +1); only an
+      // authoritative clean FULL run extends the streak.
+      cleanStreak: authoritative && curClean
+        ? cleanStreak(runs) + 1
+        : (complete && subset ? cleanStreak(runs) : 0),
       categoryByCheck,
-      findings: data.findings.map((f) => ({ ...f, isNew: addedKeys.has(f.code) })),
+      findings: data.findings.map((f) => ({ ...f, isNew: complete && addedKeys.has(f.code) })),
     };
   };
 
@@ -913,6 +1335,9 @@ function printIgnoreLists(titles, codes) {
       system: report.system,
       findings: report.findings,
       score: report.score,
+      scoreStatus: report.scoreStatus,
+      scoreReasons: report.scoreReasons,
+      assessment: report.assessment,
       newCount: report.newCount,
       fixedCount: report.fixedCount,
       diffSinceLast: report.diffSinceLast,
@@ -951,6 +1376,9 @@ function printIgnoreLists(titles, codes) {
             system: report.system,
             findings: report.findings.map(scrubFinding),
             score: report.score,
+            scoreStatus: report.scoreStatus,
+            scoreReasons: report.scoreReasons,
+            assessment: report.assessment,
             newCount: report.newCount,
             fixedCount: report.fixedCount,
             diffSinceLast: report.diffSinceLast,
@@ -1034,7 +1462,14 @@ function printIgnoreLists(titles, codes) {
   // is a pure dry run (print + exit); with --yes the [apply] commands execute
   // one by one, each echoed before it runs. [manual] commands are never run.
   if (args.fix) {
-    const plan = planFixes(findings, { system });
+    // Automatic remediation is only allowed for VERIFIED evidence. Legacy
+    // arrays and partial/invalid envelopes are UNVERIFIED until checks migrate.
+    const verifiedFindings = findings.filter((f) => f.provenance === "VERIFIED");
+    if (verifiedFindings.length === 0) {
+      console.log("No verified fixes available — findings from legacy checks are UNVERIFIED.");
+      return 0;
+    }
+    const plan = planFixes(verifiedFindings, { system });
     if (!args.yes) {
       console.log(formatPlan(plan, { dryRun: true }));
       return 0;
@@ -1063,8 +1498,10 @@ function printIgnoreLists(titles, codes) {
   // printed report when there is no TTY (pipes, CI).
   if (args.interactive) {
     try {
-      await runInteractive(findings, { plan: planFixes(findings, { system }) });
-      return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+      await runInteractive(findings, {
+        plan: planFixes(findings.filter((f) => f.provenance === "VERIFIED"), { system }),
+      });
+      return report.verdict.exitCode;
     } catch (err) {
       console.error(`linvisor: ${err.message} — printing the report instead.`);
     }
@@ -1073,7 +1510,13 @@ function printIgnoreLists(titles, codes) {
   // --summary: one-liner for cron/scripts — score + counts, no findings.
   if (args.summary) {
     const { high, medium, info } = report.counts;
-    const parts = [`health ${sc}/100`];
+    const parts = [];
+    if (report.scoreStatus === "AUTHORITATIVE" && typeof sc === "number") {
+      parts.push(`health ${sc}/100`);
+    } else {
+      parts.push(`assessment=${String(report.assessment?.status ?? "UNKNOWN").toLowerCase()}`);
+      parts.push(`score=${String(report.scoreStatus ?? "UNAVAILABLE").toLowerCase()}`);
+    }
     if (typeof report.scoreDelta === "number") {
       parts.push(report.scoreDelta > 0 ? `delta=+${report.scoreDelta}` : `delta=${report.scoreDelta}`);
     }
@@ -1087,13 +1530,13 @@ function printIgnoreLists(titles, codes) {
     // failed checks is not a verdict on the whole system.
     if (report.checkErrors.length > 0) parts.push(`errors=${report.checkErrors.length}`);
     console.log(parts.join(" · "));
-    return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+    return report.verdict.exitCode;
   }
 
   // --todo: just the fix steps, numbered, in priority order.
   if (args.todo) {
     console.log(renderTodo(findings));
-    return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+    return report.verdict.exitCode;
   }
 
   // --severity filters what is DISPLAYED but does not affect scoring or
@@ -1122,6 +1565,9 @@ function printIgnoreLists(titles, codes) {
         findings: findings.map(scrubFinding),
         summary: summary ? scrub(summary) : summary,
         score: sc,
+        scoreStatus: report.scoreStatus,
+        scoreReasons: report.scoreReasons,
+        assessment: report.assessment,
         newCount,
         fixedCount: report.fixedCount,
         diffSinceLast: report.diffSinceLast,
@@ -1183,7 +1629,7 @@ function printIgnoreLists(titles, codes) {
       console.error(`linvisor: could not write HTML report: ${err.message}`);
       return 2;
     }
-    return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+    return report.verdict.exitCode;
   }
 
   // --md: write the share-ready Markdown export and exit. Same contract as
@@ -1195,6 +1641,9 @@ function printIgnoreLists(titles, codes) {
         system,
         version: pkg.version,
         score: sc,
+        scoreStatus: report.scoreStatus,
+        scoreReasons: report.scoreReasons,
+        assessment: report.assessment,
         scoreBreakdown: report.scoreBreakdown,
         scoreDelta: report.scoreDelta,
         newCount,
@@ -1214,7 +1663,7 @@ function printIgnoreLists(titles, codes) {
       console.error(`linvisor: could not write Markdown report: ${err.message}`);
       return 2;
     }
-    return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+    return report.verdict.exitCode;
   }
 
   if (args.json) {
@@ -1225,20 +1674,20 @@ function printIgnoreLists(titles, codes) {
       // machine channels agree.
       ...(args.profile ? { durations: Object.fromEntries((report.checkDurations || []).map((d) => [d.check, d.ms])) } : {}),
     })));
-    return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+    return report.verdict.exitCode;
   }
 
   if (args.plain) {
-    let out = renderPlain(displayFindings, { system, score: sc, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, history: report.historyRuns });
+    let out = renderPlain(displayFindings, { system, score: sc, scoreStatus: report.scoreStatus, scoreReasons: report.scoreReasons, assessment: report.assessment, scoreIdentity: report.identity?.scoreIdentity ?? null, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, history: report.historyRuns });
     if (args.profile) out += "\n" + formatPlainDurations(report.checkDurations);
     console.log(out);
-    return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+    return report.verdict.exitCode;
   }
 
-  let out = await renderReport(displayFindings, { aiSummary: summary, system, score: sc, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, changeMessage: report.changeMessage, history: report.historyRuns, categoryByCheck });
+  let out = await renderReport(displayFindings, { aiSummary: summary, system, score: sc, scoreStatus: report.scoreStatus, scoreReasons: report.scoreReasons, assessment: report.assessment, scoreIdentity: report.identity?.scoreIdentity ?? null, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, changeMessage: report.changeMessage, history: report.historyRuns, categoryByCheck });
   if (args.profile) out += "\n" + formatDurations(report.checkDurations);
   console.log(out);
-  return findings.some((f) => f.severity === "high" || f.severity === "medium") ? 1 : 0;
+  return report.verdict.exitCode;
 }
 
 // NOTE: exit code always reflects the FULL finding set (not the --severity

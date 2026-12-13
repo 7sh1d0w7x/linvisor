@@ -240,7 +240,7 @@ function safeSystem(system) {
  * runs are kept and only their score/counts — not their findings — so the
  * bundle stays small and never re-exposes a historical issue's detail.
  */
-export function buildSupportBundle({ system, findings = [], score = null, newCount = 0, fixedCount = 0, diffSinceLast = { added: [], fixed: [], unchanged: 0 }, counts = null, checksRun = 0, checksSkipped = 0, checksAtomicSkipped = 0, checkErrors = [], history = [] } = {}) {
+export function buildSupportBundle({ system, findings = [], score = null, scoreStatus = null, scoreReasons = [], assessment = null, newCount = 0, fixedCount = 0, diffSinceLast = { added: [], fixed: [], unchanged: 0 }, counts = null, checksRun = 0, checksSkipped = 0, checksAtomicSkipped = 0, checkErrors = [], history = [] } = {}) {
   // The two names the pattern list cannot see. `avoid` keeps the distro fields
   // intact: on a stock image the hostname is the distro name, and that name is
   // public.
@@ -275,6 +275,9 @@ export function buildSupportBundle({ system, findings = [], score = null, newCou
     generatedAt: new Date().toISOString(),
     system: safeSystem(system),
     score,
+    scoreStatus,
+    scoreReasons,
+    assessment,
     newCount,
     fixedCount,
     diffSinceLast: safeDiff,
@@ -282,7 +285,7 @@ export function buildSupportBundle({ system, findings = [], score = null, newCou
     checksRun,
     checksSkipped,
     checksAtomicSkipped,
-    checkErrors: checkErrors.map((e) => ({ check: e.check, error: scrub(e.error, targets) })),
+    checkErrors: checkErrors.map((e) => ({ check: e.check, error: scrub(e.error, targets), reasonCode: e.reasonCode ?? null })),
     findings: safeFindings,
     history: tail,
     privacy: { excluded: PRIVACY_EXCLUDED, warning: PRIVACY_WARNING },

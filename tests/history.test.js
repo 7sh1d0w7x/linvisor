@@ -293,13 +293,13 @@ test("loadHistory: missing or corrupt file returns an empty list", () => {
   }
 });
 
-test("history v2: saveRun writes a versioned wrapper", () => {
+test("history v3: saveRun writes a versioned wrapper", () => {
   const dir = mkdtempSync(join(tmpdir(), "ld-hist-v2-"));
   const file = join(dir, "history.json");
   try {
     saveRun({ at: "2026-08-22T00:00:00Z", score: 80, counts: {}, findings: [{ code: "a/b", severity: "info", title: "t" }] }, file);
     const parsed = JSON.parse(readFileSync(file, "utf8"));
-    assert.equal(parsed.version, 2);
+    assert.equal(parsed.version, 3);
     assert.equal(parsed.runs[0].methodology, SCORING_VERSION, "every saved run carries the scoring methodology");
     assert.equal(loadHistory(file).length, 1);
   } finally {

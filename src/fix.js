@@ -288,6 +288,10 @@ export function planFixes(findings, { system } = {}) {
   };
   const plan = [];
   for (const f of findings) {
+    // Planning itself requires explicit VERIFIED provenance. Missing or
+    // unknown evidence status fails closed; execution filtering alone is not
+    // enough (the dry run must not suggest a fix it cannot trust).
+    if (f?.provenance !== "VERIFIED") continue;
     const build = CATALOG[f.code];
     if (!build) continue;
     let commands = [];

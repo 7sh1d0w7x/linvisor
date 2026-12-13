@@ -28,12 +28,15 @@ export function buildAlert(report) {
     hostname: os.hostname(),
     machineId: machineId(),
     score: report.score,
+    scoreStatus: report.scoreStatus,
+    scoreReasons: report.scoreReasons,
+    assessment: report.assessment,
     counts: report.counts,
     newCount: report.newCount,
     sentAt: new Date().toISOString(),
     findings: report.findings
       .filter((f) => f.severity === "high" || (f.isNew && f.severity === "medium"))
-      .map((f) => ({ code: f.code, severity: f.severity, title: scrub(f.title) ?? f.title, isNew: !!f.isNew })),
+      .map((f) => ({ code: f.code, severity: f.severity, title: scrub(f.title) ?? f.title, provenance: f.provenance ?? "UNVERIFIED", isNew: !!f.isNew })),
   };
 }
 

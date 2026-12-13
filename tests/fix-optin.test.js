@@ -29,8 +29,15 @@ const ROOT = join(import.meta.dirname, "..");
 const PLUGIN = `export default {
   id: "zz-fixprobe",
   title: "fix probe",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [],
+  optionalSources: [],
   async run() {
-    return [
+    return {
+      state: "FINDINGS",
+      evidence: { requiredComplete: true },
+      findings: [
       {
         severity: "medium",
         code: "services/failed",
@@ -49,7 +56,8 @@ const PLUGIN = `export default {
         fix: "probe",
         confidence: "high",
       },
-    ];
+      ],
+    };
   },
 };
 `;

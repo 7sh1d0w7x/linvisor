@@ -55,6 +55,7 @@ test("fixCatalog: every entry still produces commands for a matching finding", (
       code,
       severity: "medium",
       title: `Synthetic ${code}`,
+      provenance: "VERIFIED",
       detail: "`example.service` failed to start",
       evidence: "example.timer enabled but never ran · example.service loaded failed user",
       fix: null,

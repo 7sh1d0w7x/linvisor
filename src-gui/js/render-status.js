@@ -115,13 +115,20 @@ function renderStatus(data) {
   const med = findings.filter((f) => f.severity === "medium").length;
   const inf = findings.filter((f) => f.severity === "info").length;
 
-  const { headline, sublabel } = renderStatusMessage(findings);
+  const msg = renderStatusMessage(findings);
+  const authoritative = data.scoreStatus === "AUTHORITATIVE" || (data.scoreStatus == null && typeof data.score === "number");
+  const hasScore = authoritative && typeof data.score === "number";
+  if (!authoritative) {
+    msg.headline = "Assessment " + String(data.assessment?.status || "incomplete").toLowerCase();
+    msg.sublabel = "Score " + String(data.scoreStatus || "unavailable").toLowerCase() + " — " + String(data.assessment?.coverage || "unknown").toLowerCase() + " evidence";
+  }
+  const { headline, sublabel } = msg;
 
-  const scoreDelta = typeof data.scoreDelta === "number" ? data.scoreDelta : null;
+  const scoreDelta = hasScore && typeof data.scoreDelta === "number" ? data.scoreDelta : null;
   const deltaCls = scoreDelta === null ? "" : scoreDelta > 0 ? "delta-up" : scoreDelta < 0 ? "delta-down" : "delta-flat";
   const deltaIcon = scoreDelta === null ? "" : scoreDelta > 0 ? "↗" : scoreDelta < 0 ? "↘" : "→";
-  const deltaTxt = scoreDelta === null ? "no baseline yet" : (scoreDelta > 0 ? "+" + scoreDelta : String(scoreDelta)) + " since last check";
-  const score = typeof data.score === "number" ? data.score : 0;
+  const deltaTxt = scoreDelta === null ? "no comparable baseline" : (scoreDelta > 0 ? "+" + scoreDelta : String(scoreDelta)) + " since last check";
+  const score = hasScore ? data.score : 0;
 
   const chips =
     (data.newCount > 0 ? '<span class="newbadge">NEW ' + data.newCount + "</span>" : "") +
@@ -131,7 +138,7 @@ function renderStatus(data) {
   /* The score lives in the rail now: a compact Health block — number, a
      progress hairline, the headline and one counts line. No gauge, no KPI
      tiles: those belong to a dashboard, and this is an application. */
-  const band = score >= 80 ? "ok" : score >= 50 ? "warn" : "bad";
+  const band = !hasScore ? "warn" : score >= 80 ? "ok" : score >= 50 ? "warn" : "bad";
   status.className = "status " + band;
   const deltaShort = scoreDelta === null ? "" : (scoreDelta > 0 ? "+" + scoreDelta : String(scoreDelta));
   const trace = pulseTrace(findings);
@@ -142,13 +149,13 @@ function renderStatus(data) {
       (scoreDelta === null ? "" :
         '<span class="scoredelta ' + deltaCls + '" title="' + esc(deltaTxt) + '">' + deltaIcon + " " + deltaShort + "</span>") +
     "</div>" +
-    '<div class="sr-score"><span class="sr-num" id="scorenum">0</span><span class="sr-out">/100</span></div>' +
-    '<div class="sr-pulse" role="img" aria-label="Health score ' + score + " of 100\">" +
+    '<div class="sr-score"><span class="sr-num" id="scorenum">' + (hasScore ? "0" : "—") + '</span><span class="sr-out">' + (hasScore ? "/100" : "withheld") + "</span></div>" +
+    '<div class="sr-pulse" role="img" aria-label="' + (hasScore ? "Health score " + score + " of 100" : "Health score withheld") + '">' +
       '<svg viewBox="0 0 120 22" preserveAspectRatio="none" aria-hidden="true">' +
         '<path class="pulse-track" d="' + trace + '" pathLength="100" vector-effect="non-scaling-stroke"></path>' +
         '<path class="pulse-live" id="scorering" d="' + trace + '" pathLength="100" vector-effect="non-scaling-stroke" style="stroke-dashoffset:100"></path>' +
       "</svg>" +
-      '<span class="pulse-dot" id="pulsedot" aria-hidden="true" style="left:' + score + '%"></span>' +
+      (hasScore ? '<span class="pulse-dot" id="pulsedot" aria-hidden="true" style="left:' + score + '%"></span>' : "") +
     "</div>" +
     '<div class="sr-msg status-headline">' + esc(headline) + "</div>" +
     '<div class="sr-line">' +
@@ -165,6 +172,12 @@ function renderStatus(data) {
       '<span class="sr-fresh"><span class="dot" id="statusdot"></span> <span id="statuspill-txt"></span></span>' +
     "</div>";
 
-  animateScore(score);
-  return { high, medium: med, info: inf, score };
+  if (hasScore) animateScore(score);
+  else {
+    const num = $("#scorenum");
+    if (num) num.textContent = "—";
+    const live = $("#scorering");
+    if (live) live.style.strokeDashoffset = "100";
+  }
+  return { high, medium: med, info: inf, score: hasScore ? score : null };
 }

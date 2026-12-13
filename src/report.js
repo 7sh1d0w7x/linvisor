@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 
 import { SEV_ORDER, SEV_LABEL, countBySeverity, needsYouNow, urgencyOf } from "./severities.js";
-import { cleanStreak, compatibleRuns } from "./history.js";
+import { cleanStreak, comparableRuns } from "./history.js";
 
 export { SEV_ORDER, SEV_LABEL, countBySeverity };
 
@@ -69,7 +69,7 @@ function firstSentence(text) {
 }
 
 /** Render the full terminal report in American English. */
-export async function renderReport(findings, { aiSummary, system, score, scoreDelta, scoreBreakdown = [], newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, changeMessage = null, history = [], categoryByCheck = null, firstRun = false } = {}) {
+export async function renderReport(findings, { aiSummary, system, score, scoreStatus = null, scoreReasons = [], assessment = null, scoreIdentity = null, scoreDelta, scoreBreakdown = [], newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, changeMessage = null, history = [], categoryByCheck = null, firstRun = false } = {}) {
   // system is required — the caller (cli.js) always has it; re-running
   // systemInfo() here would waste a handful of subprocess spawns.
   const info = system;
@@ -91,14 +91,19 @@ export async function renderReport(findings, { aiSummary, system, score, scoreDe
   const med = counts.find((c) => c.severity === "medium").count;
   const inf = counts.find((c) => c.severity === "info").count;
 
+  const authoritative = scoreStatus === "AUTHORITATIVE" || (scoreStatus === null && typeof score === "number");
+  const assessmentStatus = String(assessment?.status || "UNKNOWN").toLowerCase();
+  const assessmentCoverage = String(assessment?.coverage || "UNKNOWN");
   if (high === 0 && med === 0) {
     // Healthy state gets the premium treatment, not a bare "OK": name what
     // IS present (informational notes) and reward momentum when history
     // shows a streak of clean runs.
     // Only runs produced by the current scoring methodology count: an
     // incompatible run's idea of "clean" is not this run's idea of clean.
-    const streak = cleanStreak(compatibleRuns(history || []).filter((r) => typeof r.score === "number")) + 1;
-    if (findings.length === 0) {
+    const streak = cleanStreak(history || []) + 1;
+    if (!authoritative) {
+      out.push(`⚠ Assessment ${assessmentStatus} (${assessmentCoverage}) — score withheld; ${inf} informational note${inf === 1 ? "" : "s"} below.`);
+    } else if (findings.length === 0) {
       out.push(streak >= 2
         ? `✅ Everything is clean — ${streak} clean run(s) in a row. Keep it up.`
         : "✅ Everything is clean. No issues found.");
@@ -108,7 +113,9 @@ export async function renderReport(findings, { aiSummary, system, score, scoreDe
   } else {
     out.push(`Found ${high} high-severity, ${med} medium-severity, and ${inf} informational finding(s).`);
   }
-  if (typeof score === "number") {
+  if (!authoritative) {
+    out.push(`STATUS   ${high} high, ${med} medium, ${inf} info · score ${String(scoreStatus || "unavailable").toLowerCase()} (assessment ${assessmentStatus}${assessmentCoverage ? `, ${assessmentCoverage}` : ""})`);
+  } else if (typeof score === "number") {
     // Delta mirrors --plain's "# score: N/100 (+d)" convention — recovery and
     // regression read identically in every text channel.
     const delta = typeof scoreDelta === "number" ? (scoreDelta >= 0 ? ` (+${scoreDelta})` : ` (${scoreDelta})`) : "";
@@ -127,17 +134,19 @@ export async function renderReport(findings, { aiSummary, system, score, scoreDe
   // running the tool. The CURRENT run is part of the series (otherwise the
   // line always lags one run behind and reads backwards). Only shown with at
   // least two scored points; capped to a readable window (the newest ones).
-  const scoredAll = compatibleRuns(history || []).filter((r) => typeof r.score === "number");
+  const scoredAll = comparableRuns(history || []).filter((r) => !scoreIdentity || r.identity?.scoreIdentity === scoreIdentity);
   const scored = scoredAll.slice(-(TREND_WINDOW - 1));
-  if (!historyDisabled && typeof score === "number") scored.push({ score });
-  if (scored.length >= 2) {
+  if (!historyDisabled && authoritative && typeof score === "number") scored.push({ score });
+  if (authoritative && scored.length >= 2) {
     const first = scored[0].score;
     const last = scored[scored.length - 1].score;
     const dir = last > first ? "▲" : last < first ? "▼" : "·";
     out.push(`TREND    ${spark(scored.map((r) => r.score))}  last ${scored.length} run(s) · ${first} → ${last} ${dir}`);
   }
   // Lead with change — the product's differentiator: what's new, fixed, same.
-  if (firstRun && !historyDisabled) {
+  if (!authoritative && !historyDisabled) {
+    out.push("SINCE LAST RUN   assessment incomplete — comparison skipped");
+  } else if (firstRun && !historyDisabled) {
     out.push("SINCE LAST RUN   first run — no baseline to compare against");
   } else if (!historyDisabled) {
     const chg = [];
@@ -277,21 +286,29 @@ export function renderTodo(findings) {
  * Metadata goes to `#` comment lines; each finding is one row of
  * `severity<TAB>number<TAB>title`, with `detail`/`fix` rows right after it.
  */
-export function renderPlain(findings, { system, score, scoreBreakdown = [], scoreDelta, newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, history = [], firstRun = false } = {}) {
+export function renderPlain(findings, { system, score, scoreStatus = null, scoreReasons = [], assessment = null, scoreIdentity = null, scoreBreakdown = [], scoreDelta, newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, history = [], firstRun = false } = {}) {
   const flat = (s) => String(s ?? "").replace(/\t/g, " ").replace(/\s*\n\s*/g, " | ").trim();
   const out = [];
   out.push("# linvisor");
   if (system) out.push(`# system: ${system.distro} · kernel ${system.kernel} · ${system.cores} core(s) · up ${system.uptime}`);
-  if (typeof score === "number") {
+  const authoritative = scoreStatus === "AUTHORITATIVE" || (scoreStatus === null && typeof score === "number");
+  if (!authoritative) {
+    const status = String(assessment?.status || "UNKNOWN").toLowerCase();
+    const scope = assessment?.scopeKind || "UNKNOWN";
+    const coverage = assessment?.coverage || "UNKNOWN";
+    out.push(`# assessment: ${status} (${scope}, ${coverage})`);
+    out.push(`# score: ${String(scoreStatus || "unavailable").toLowerCase()}${scoreReasons.length ? ` (${scoreReasons.join(", ")})` : ""}`);
+  }
+  if (authoritative && typeof score === "number") {
     const delta = typeof scoreDelta === "number" ? (scoreDelta >= 0 ? ` (+${scoreDelta})` : ` (${scoreDelta})`) : "";
     out.push(`# score: ${score}/100${delta}`);
   }
   const penalizedPlain = [...scoreBreakdown].filter((b) => b.penalty > 0).sort((a, b) => b.penalty - a.penalty);
   if (penalizedPlain.length > 0) out.push(`# score-breakdown: ${penalizedPlain.map((b) => `-${b.penalty} ${b.code ?? b.title}`).join(" | ")}`);
-  const scoredAllPlain = compatibleRuns(history || []).filter((r) => typeof r.score === "number");
+  const scoredAllPlain = comparableRuns(history || []).filter((r) => !scoreIdentity || r.identity?.scoreIdentity === scoreIdentity);
   const scoredPlain = scoredAllPlain.slice(-(TREND_WINDOW - 1));
-  if (!historyDisabled && typeof score === "number") scoredPlain.push({ score });
-  if (scoredPlain.length >= 2) out.push(`# trend: ${spark(scoredPlain.map((r) => r.score))} (${scoredPlain[0].score} → ${scoredPlain[scoredPlain.length - 1].score})`);
+  if (!historyDisabled && authoritative && typeof score === "number") scoredPlain.push({ score });
+  if (authoritative && scoredPlain.length >= 2) out.push(`# trend: ${spark(scoredPlain.map((r) => r.score))} (${scoredPlain[0].score} → ${scoredPlain[scoredPlain.length - 1].score})`);
   if (newCount > 0) out.push(`# new: ${newCount}`);
   if (fixedCount > 0) out.push(`# fixed: ${fixedCount}`);
   if (historyDisabled) out.push("# history: disabled (--no-history)");
@@ -329,7 +346,7 @@ export function renderPlain(findings, { system, score, scoreBreakdown = [], scor
  */
 export function renderJson(findings, system = null, extra = {}) {
   const payload = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     tool: "linvisor",
     version: pkg.version,
     generatedAt: new Date().toISOString(),

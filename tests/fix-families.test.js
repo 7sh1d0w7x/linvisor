@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 
 import { planFixes } from "../src/fix.js";
 
-const finding = (code) => ({ id: 1, code, severity: "medium", title: "t", detail: null, evidence: "" });
+const finding = (code) => ({ id: 1, code, severity: "medium", title: "t", detail: null, evidence: "", provenance: "VERIFIED" });
 
 /** All commands the catalog would emit for a code on a system, joined. */
 function cmds(code, system) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
- * JSON Schema (draft-07) for `linvisor --json` output, schemaVersion 1.
+ * JSON Schema (draft-07) for `linvisor --json` output, schemaVersion 2.
  * `linvisor --schema` prints this document, so fleet servers, monitoring
  * integrations, and CI pipelines can validate reports before consuming them.
  *
@@ -16,11 +16,11 @@ import { PRODUCT_NAME, SLUG } from "./brand.js";
 export const reportSchema = {
   $schema: "http://json-schema.org/draft-07/schema#",
   title: `${PRODUCT_NAME} report`,
-  description: `Output of \`${SLUG} --json\` (schemaVersion 1).`,
+  description: `Output of \`${SLUG} --json\` (schemaVersion 2).`,
   type: "object",
   required: ["schemaVersion", "tool", "version", "generatedAt", "findings"],
   properties: {
-    schemaVersion: { const: 1 },
+    schemaVersion: { const: 2 },
     tool: { const: SLUG },
     version: { type: "string", description: "linvisor package version" },
     generatedAt: { type: "string", format: "date-time" },
@@ -36,7 +36,93 @@ export const reportSchema = {
     ignoredCount: { type: "integer", minimum: 0, description: "findings hidden by ignore patterns this run" },
     checksRun: { type: "integer", minimum: 0, description: "how many checks actually ran" },
     checksSkipped: { type: "integer", minimum: 0, description: "checks skipped by appliesTo gating (full runs only)" },
-    score: { type: "integer", minimum: 0, maximum: 100 },
+    score: { type: ["integer", "null"], minimum: 0, maximum: 100, description: "numeric only when scoreStatus is AUTHORITATIVE; null otherwise" },
+    scoreStatus: { enum: ["AUTHORITATIVE", "WITHHELD", "UNAVAILABLE"] },
+    scoreReasons: {
+      type: "array",
+      description: "deterministic reasons from the frozen registry, in canonical order; empty only for an authoritative score",
+      items: {
+        enum: [
+          "SUBSET_SCOPE", "PARTIAL_EVIDENCE", "CHECK_ERROR", "CHECK_TIMEOUT",
+          "CHECK_UNAVAILABLE", "INVALID_RESULT", "CHECK_SKIPPED",
+          "RUN_ABORTED_BEFORE_START", "RUN_ABORTED_MID_RUN", "LEGACY_UNKNOWN",
+          "NO_APPLICABLE_CHECKS", "NO_COMPLETED_EVIDENCE", "NO_SCORING_EVIDENCE",
+        ],
+      },
+    },
+    catalogVersion: { type: "string", pattern: "^[0-9a-f]{32}$", description: "deterministic hash of sorted catalog (id, category) pairs; independent of evidence/score identity" },
+    assessment: {
+      type: "object",
+      required: ["status", "scopeKind", "coverage", "counts"],
+      properties: {
+        status: { enum: ["COMPLETE", "INCOMPLETE"] },
+        scopeKind: { enum: ["FULL", "SUBSET"] },
+        coverage: { enum: ["EMPTY", "UNKNOWN", "PARTIAL", "FULL"] },
+        abortKind: { type: ["string", "null"] },
+        counts: {
+          type: "object",
+          additionalProperties: { type: "integer", minimum: 0 },
+          properties: {
+            catalogued: { type: "integer", minimum: 0 },
+            selected: { type: "integer", minimum: 0 },
+            unrequested: { type: "integer", minimum: 0 },
+            explicitlyExcluded: { type: "integer", minimum: 0 },
+            applicable: { type: "integer", minimum: 0 },
+            notApplicable: { type: "integer", minimum: 0 },
+            attempted: { type: "integer", minimum: 0 },
+            completed: { type: "integer", minimum: 0 },
+            pass: { type: "integer", minimum: 0 },
+            withFindings: { type: "integer", minimum: 0 },
+            partial: { type: "integer", minimum: 0 },
+            error: { type: "integer", minimum: 0 },
+            timeout: { type: "integer", minimum: 0 },
+            unavailable: { type: "integer", minimum: 0 },
+            invalidResult: { type: "integer", minimum: 0 },
+            unknown: { type: "integer", minimum: 0 },
+            skipped: { type: "integer", minimum: 0 },
+            aborted: { type: "integer", minimum: 0 },
+          },
+        },
+      },
+    },
+    checkOutcomes: {
+      type: "array",
+      description: "exactly one terminal outcome per selected check",
+      items: {
+        type: "object",
+        required: ["check", "state", "reasons", "findings", "findingsCount", "invalidFindingCount", "evidenceComplete"],
+        properties: {
+          check: { type: ["string", "null"] },
+          state: {
+            enum: ["PASS", "FINDINGS", "PARTIAL", "ERROR", "TIMEOUT", "UNAVAILABLE", "INVALID_RESULT", "UNKNOWN", "SKIPPED", "ABORTED", "NOT_APPLICABLE"],
+          },
+          reasons: { type: "array", items: { type: "object" } },
+          findings: { type: "array", items: { $ref: "#/definitions/outcomeFinding" } },
+          findingsCount: { type: "integer", minimum: 0 },
+          invalidFindingCount: { type: "integer", minimum: 0 },
+          evidenceComplete: { type: "boolean" },
+        },
+      },
+    },
+    identity: {
+      type: "object",
+      description: "profile/applicability versions and effective-set evidence identity; fingerprint fields are null when unavailable",
+      properties: {
+        available: { type: "boolean" },
+        profileId: { enum: ["desktop", "laptop", "server"] },
+        profileVersion: { type: "integer", minimum: 1 },
+        systemClass: { enum: ["mutable", "atomic"] },
+        applicabilityPolicyVersion: { type: "integer", minimum: 1 },
+        scopeKind: { enum: ["FULL", "SUBSET"] },
+        setFingerprint: { type: ["string", "null"] },
+        evidenceIdentity: { type: ["string", "null"] },
+        scoreIdentity: { type: ["string", "null"] },
+        selectedSetHash: { type: ["string", "null"] },
+        reason: { type: "string" },
+        checks: { type: "array", items: { type: ["string", "null"] } },
+        problems: { type: "array", items: { type: "object" } },
+      },
+    },
     scoreBreakdown: {
       type: "array",
       description: "per-finding penalty behind the health score, in finding order; info findings are listed with penalty 0. `100 − Σpenalty === score` holds by construction.",
@@ -64,6 +150,7 @@ export const reportSchema = {
         properties: {
           check: { type: "string" },
           error: { type: "string" },
+          reasonCode: { type: "string", description: "stable outcome reason, e.g. CHECK_THREW or CHECK_DEADLINE" },
         },
       },
     },
@@ -176,6 +263,10 @@ export const reportSchema = {
         fix: { type: ["string", "null"] },
         confidence: { enum: ["high", "medium", "low"] },
         isNew: { type: "boolean" },
+        provenance: {
+          enum: ["VERIFIED", "UNVERIFIED"],
+          description: "VERIFIED only for audited envelope evidence; legacy arrays and partial/invalid results are UNVERIFIED",
+        },
         story: {
           type: ["string", "null"],
           description: "correlation story this finding belongs to (memory, disk, services), even when it did not fold",
@@ -189,6 +280,22 @@ export const reportSchema = {
           description: "findings folded into a correlated story (story/* codes only)",
           items: { $ref: "#/definitions/finding" },
         },
+      },
+    },
+    outcomeFinding: {
+      type: "object",
+      required: ["check", "code", "severity", "title"],
+      properties: {
+        check: { type: "string" },
+        code: { type: "string" },
+        dedupeKey: { type: "string" },
+        severity: { enum: ["high", "medium", "info"] },
+        title: { type: "string" },
+        detail: { type: ["string", "null"] },
+        evidence: { type: ["string", "null"] },
+        fix: { type: ["string", "null"] },
+        confidence: { enum: ["high", "medium", "low"] },
+        provenance: { enum: ["VERIFIED", "UNVERIFIED"] },
       },
     },
     briefFinding: {

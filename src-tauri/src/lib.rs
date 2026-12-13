@@ -156,7 +156,8 @@ fn which(bin: &str) -> Option<PathBuf> {
 }
 
 /// Runs every check via the Node CLI and returns the raw JSON report bytes.
-/// Exit code 0 (healthy) and 1 (findings found) are both valid reports.
+/// Exit code 0 (healthy), 1 (findings found) and 3 (incomplete assessment,
+/// score withheld) all carry a valid report; 2 is a fatal invocation error.
 /// `save` is false for the dashboard's background polls (which must not churn
 /// the new/fixed story) and true for an explicit Re-run from the UI.
 fn collect_report(root: &PathBuf, node: &PathBuf, save: bool) -> Result<Vec<u8>, String> {
@@ -187,7 +188,7 @@ fn collect_report(root: &PathBuf, node: &PathBuf, save: bool) -> Result<Vec<u8>,
             )
         })?;
     let code = out.status.code().unwrap_or(-1);
-    if code != 0 && code != 1 {
+    if code != 0 && code != 1 && code != 3 {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         return Err(format!(

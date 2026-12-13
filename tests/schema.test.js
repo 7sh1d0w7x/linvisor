@@ -9,7 +9,7 @@ test("reportSchema: is a draft-07 schema with the core report shape", () => {
   for (const key of ["schemaVersion", "tool", "version", "generatedAt", "findings"]) {
     assert.ok(reportSchema.required.includes(key), `required should include ${key}`);
   }
-  assert.equal(reportSchema.properties.schemaVersion.const, 1);
+  assert.equal(reportSchema.properties.schemaVersion.const, 2);
   assert.equal(reportSchema.properties.tool.const, "linvisor");
 });
 
@@ -24,7 +24,7 @@ test("reportSchema: finding definition requires check/code/severity/title", () =
 test("reportSchema: a real report validates against its own schema", () => {
   // Structural check with the minimal validator: every required key present.
   const report = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     tool: "linvisor",
     version: "0.1.0",
     generatedAt: "2026-08-18T00:00:00.000Z",
@@ -52,10 +52,23 @@ test("reportSchema: documents every optional top-level field the payload carries
     "nextAction", "cleanStreak", "scoreDelta", "previousScore",
     "lastRunAt", "unchanged", "scoreBreakdown", "durations",
     "diffSinceLast", "historyDisabled", "changeMessage", "skippedChecks",
-    "checksAtomicSkipped", "ignoredCount",
+    "checksAtomicSkipped", "ignoredCount", "scoreStatus", "scoreReasons",
+    "assessment", "checkOutcomes", "identity", "catalogVersion",
   ]) {
     assert.ok(key in reportSchema.properties, `schema should document ${key}`);
   }
+});
+
+test("reportSchema v2: score can be withheld and the assessment is documented", () => {
+  assert.equal(reportSchema.properties.schemaVersion.const, 2);
+  assert.ok(reportSchema.properties.score.type.includes("null"), "score must allow null");
+  assert.ok(reportSchema.properties.scoreStatus.enum.includes("UNAVAILABLE"));
+  assert.ok(reportSchema.properties.assessment.required.includes("counts"));
+  assert.ok(reportSchema.properties.checkOutcomes.items.properties.state.enum.includes("UNKNOWN"));
+  assert.ok(reportSchema.definitions.finding.properties.provenance.enum.includes("UNVERIFIED"));
+  assert.ok(reportSchema.properties.checkErrors.items.properties.reasonCode);
+  assert.equal(reportSchema.properties.catalogVersion.type, "string");
+  assert.match(reportSchema.properties.catalogVersion.pattern, /0-9a-f/);
 });
 
 test("reportSchema: nullable fields allow null where the runtime emits null", () => {
