@@ -18,7 +18,7 @@ import { ntp } from "../src/checks/ntp.js";
 import { journal } from "../src/checks/journal.js";
 import { gpu } from "../src/checks/gpu.js";
 import { updates } from "../src/checks/updates.js";
-import { security } from "../src/checks/security.js";
+import { security, FIREWALL_EVIDENCE_COMMANDS } from "../src/checks/security.js";
 import { secureboot } from "../src/checks/secureboot.js";
 import { firmware } from "../src/checks/firmware.js";
 import { flatpak } from "../src/checks/flatpak.js";
@@ -86,6 +86,7 @@ function stubCtx(map, osRelease = { id: "bazzite", id_like: "fedora" }) {
       // values (shq), so strip quotes before lookup.
       const entry = map[cmd] ?? map[cmd.replaceAll("'", "")];
       if (entry === undefined) return { ok: false, code: 1, stdout: "", stderr: "" };
+      if (entry && typeof entry === "object") return entry;
       return { ok: true, code: 0, stdout: entry, stderr: "" };
     },
   };
@@ -1056,46 +1057,67 @@ test("updates: Alpine (apk) counts upgradable packages", async () => {
   assert.match(findings[0].fix, /apk upgrade/);
 });
 
-test("security: active firewall and SELinux enforcing are reported", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active firewalld 2>/dev/null": "active\n",
-    "systemctl is-active ufw 2>/dev/null": "inactive\n",
-    "nft list ruleset 2>/dev/null | head -5": "",
-    "getenforce 2>/dev/null": "Enforcing\n",
-    "systemctl is-active packagekit 2>/dev/null || systemctl is-active dnf-makecache 2>/dev/null": "inactive\n",
+const FW = FIREWALL_EVIDENCE_COMMANDS;
+const FW_ABSENT = { ok: false, code: 1, stdout: "", stderr: "" };
+const FW_SERVICES_INACTIVE = "firewalld.service=inactive\nufw.service=inactive\nnftables.service=inactive\n";
+const FW_SERVICES_FIREWALLD = "firewalld.service=active\nufw.service=inactive\nnftables.service=inactive\n";
+const FW_AUTO_INACTIVE = "packagekit.service=inactive\ndnf-makecache.service=inactive\n";
+const FW_NFT_RULES = "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\n";
+
+function fwCtx(overrides = {}) {
+  return stubCtx({
+    [FW.service]: FW_SERVICES_INACTIVE,
+    [FW.firewalldBin]: FW_ABSENT,
+    [FW.ufwBin]: FW_ABSENT,
+    [FW.nftBin]: FW_ABSENT,
+    [FW.unsupported]: "",
+    [FW.selinuxBin]: FW_ABSENT,
+    [FW.apparmorProbe]: "absent\n",
+    [FW.autoUpdateService]: FW_AUTO_INACTIVE,
+    ...overrides,
   });
-  const findings = await security.run(ctx);
+}
+
+test("security: active firewall and SELinux enforcing are reported", async () => {
+  const ctx = fwCtx({
+    [FW.service]: FW_SERVICES_FIREWALLD,
+    [FW.firewalldBin]: "/usr/bin/firewall-cmd\n",
+    [FW.firewalldState]: "running\n",
+    [FW.firewalldConfigProbe]: "absent\n",
+    [FW.nftBin]: "/usr/sbin/nft\n",
+    [FW.nftRules]: FW_NFT_RULES,
+    [FW.nftConfigProbe]: "absent\n",
+    [FW.selinuxBin]: "/usr/sbin/getenforce\n",
+    [FW.selinuxState]: "Enforcing\n",
+  });
+  const { state, findings } = await security.run(ctx);
+  assert.equal(state, "FINDINGS");
   const titles = findings.map((f) => f.title).join(" ");
   assert.match(titles, /Firewall is active/);
   assert.match(titles, /SELinux is enforcing/);
   assert.ok(!findings.some((f) => f.severity === "medium"), "no medium finding when the firewall is up");
+  assert.ok(findings.every((f) => f.provenance === undefined), "check returns raw findings inside the envelope");
 });
 
 test("security: no firewall detected → informational finding", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active firewalld 2>/dev/null": "inactive\n",
-    "systemctl is-active ufw 2>/dev/null": "inactive\n",
-    "nft list ruleset 2>/dev/null | head -5": "",
-    "getenforce 2>/dev/null": "",
-    "cat /sys/kernel/security/apparmor/profiles 2>/dev/null | head -3": "",
-    "systemctl is-active packagekit 2>/dev/null || systemctl is-active dnf-makecache 2>/dev/null": "inactive\n",
-  });
-  const findings = await security.run(ctx);
+  const ctx = fwCtx();
+  const { state, findings } = await security.run(ctx);
+  assert.equal(state, "FINDINGS");
   const info = findings.find((f) => f.title.includes("No active firewall"));
   assert.ok(info, "expected a firewall finding");
   assert.equal(info.severity, "info", "absence of optional hardening is informational, not a fault");
 });
 
 test("security: AppArmor is reported on Debian-family systems", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active firewalld 2>/dev/null": "active\n",
-    "systemctl is-active ufw 2>/dev/null": "inactive\n",
-    "nft list ruleset 2>/dev/null | head -5": "",
-    "getenforce 2>/dev/null": "",
-    "cat /sys/kernel/security/apparmor/profiles 2>/dev/null | head -3": "docker-default (enforce)\nsnap.discord.discord (enforce)\n",
-    "systemctl is-active packagekit 2>/dev/null || systemctl is-active dnf-makecache 2>/dev/null": "inactive\n",
+  const ctx = fwCtx({
+    [FW.nftBin]: "/usr/sbin/nft\n",
+    [FW.nftRules]: FW_NFT_RULES,
+    [FW.nftConfigProbe]: "absent\n",
+    [FW.apparmorProbe]: "readable\n",
+    [FW.apparmorRead]: "docker-default (enforce)\nsnap.discord.discord (enforce)\n",
   });
-  const findings = await security.run(ctx);
+  const { state, findings } = await security.run(ctx);
+  assert.equal(state, "FINDINGS");
   const aa = findings.find((f) => f.title.includes("AppArmor"));
   assert.ok(aa, "expected an AppArmor finding");
   assert.equal(aa.severity, "info");
@@ -1103,21 +1125,14 @@ test("security: AppArmor is reported on Debian-family systems", async () => {
 });
 
 test("security: unreadable nftables without root is 'unknown', not 'no firewall'", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active firewalld 2>/dev/null": "inactive\n",
-    "systemctl is-active ufw 2>/dev/null": "inactive\n",
-    "systemctl is-active nftables 2>/dev/null": "inactive\n",
-    // The binary is there; reading the ruleset needs CAP_NET_ADMIN, so the
-    // nft command itself fails. (The probe used to end in `| head -5`, whose
-    // exit code is 0 — so this case used to read as "readable and empty",
-    // i.e. "no firewall".)
-    "command -v nft 2>/dev/null": "/usr/sbin/nft\n",
-    // `nft list ruleset 2>/dev/null` intentionally unstubbed: it fails without root.
-    "getenforce 2>/dev/null": "",
-    "cat /sys/kernel/security/apparmor/profiles 2>/dev/null | head -3": "",
-    "systemctl is-active packagekit 2>/dev/null || systemctl is-active dnf-makecache 2>/dev/null": "inactive\n",
+  const ctx = fwCtx({
+    [FW.nftBin]: "/usr/sbin/nft\n",
+    [FW.nftConfigProbe]: "absent\n",
+    [FW.nftRules]: { ok: false, code: 1, stdout: "", stderr: "Error: Could not process rule: Operation not permitted" },
   });
-  const findings = await security.run(ctx);
+  const { state, reasons, findings } = await security.run(ctx);
+  assert.equal(state, "UNAVAILABLE");
+  assert.deepEqual(reasons.map((r) => r.code), ["PERMISSION_DENIED"]);
   const unknown = findings.find((f) => f.code === "security/firewall-unknown");
   assert.ok(unknown, "expected a firewall-unknown finding");
   assert.equal(unknown.severity, "info");
@@ -1126,35 +1141,24 @@ test("security: unreadable nftables without root is 'unknown', not 'no firewall'
 });
 
 test("security: nftables not installed is a determinate 'no firewall', not 'unknown'", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active firewalld 2>/dev/null": "inactive\n",
-    "systemctl is-active ufw 2>/dev/null": "inactive\n",
-    "systemctl is-active nftables 2>/dev/null": "inactive\n",
-    "command -v nft 2>/dev/null": "",
-    "getenforce 2>/dev/null": "",
-    "cat /sys/kernel/security/apparmor/profiles 2>/dev/null | head -3": "",
-    "systemctl is-active packagekit 2>/dev/null || systemctl is-active dnf-makecache 2>/dev/null": "inactive\n",
-  });
-  const findings = await security.run(ctx);
+  const ctx = fwCtx();
+  const { state, findings } = await security.run(ctx);
+  assert.equal(state, "FINDINGS");
   assert.ok(findings.some((f) => f.code === "security/no-firewall"), "no nftables and no service is a determinate answer");
   assert.ok(!findings.some((f) => f.code === "security/firewall-unknown"), "a missing tool is not an unreadable ruleset");
 });
 
 test("security: a readable, non-empty ruleset counts as an active firewall", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active firewalld 2>/dev/null": "inactive\n",
-    "systemctl is-active ufw 2>/dev/null": "inactive\n",
-    "systemctl is-active nftables 2>/dev/null": "inactive\n",
-    "command -v nft 2>/dev/null": "/usr/sbin/nft\n",
-    "nft list ruleset 2>/dev/null": "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t}\n}\n",
-    "getenforce 2>/dev/null": "",
-    "cat /sys/kernel/security/apparmor/profiles 2>/dev/null | head -3": "",
-    "systemctl is-active packagekit 2>/dev/null || systemctl is-active dnf-makecache 2>/dev/null": "inactive\n",
+  const ctx = fwCtx({
+    [FW.nftBin]: "/usr/sbin/nft\n",
+    [FW.nftConfigProbe]: "absent\n",
+    [FW.nftRules]: FW_NFT_RULES,
   });
-  const findings = await security.run(ctx);
+  const { state, findings } = await security.run(ctx);
+  assert.equal(state, "FINDINGS");
   const fw = findings.find((f) => f.code === "security/firewall");
-  assert.ok(fw, "rules present means the firewall is active");
-  assert.match(fw.evidence, /nftables rules present/);
+  assert.ok(fw, "restrictive base chain means the firewall is active");
+  assert.match(fw.detail, /restrictive base chain on hook input/);
 });
 
 test("processes: a single app over 20% of RAM is flagged medium", async () => {
@@ -2530,7 +2534,8 @@ test("crash: real crash signals (SIGSEGV/SIGABRT/SIGBUS) are still crashes", asy
 
 test("stable codes: every built-in check emits findings with an explicit code", async () => {
   for (const check of checks) {
-    const findings = await check.run(stubCtx({}));
+    const result = await check.run(stubCtx({}));
+    const findings = Array.isArray(result) ? result : (Array.isArray(result?.findings) ? result.findings : []);
     for (const f of findings) {
       assert.ok(
         typeof f.code === "string" && f.code.length > 0,

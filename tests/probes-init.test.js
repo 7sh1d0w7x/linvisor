@@ -18,7 +18,7 @@ import { detectDistro } from "../src/distro.js";
 import { loadThresholds } from "../src/thresholds.js";
 import { fstrim } from "../src/checks/fstrim.js";
 import { flatpak } from "../src/checks/flatpak.js";
-import { security } from "../src/checks/security.js";
+import { security, FIREWALL_EVIDENCE_COMMANDS } from "../src/checks/security.js";
 import { orphans } from "../src/checks/orphans.js";
 
 function stubCtx(map, osRelease = { id: "ubuntu", id_like: "debian" }) {
@@ -122,11 +122,17 @@ test("flatpak: no uninstall command is ever run as a probe", async () => {
 // -------------------------------------------------------- finding wording ----
 
 test("security/no-firewall: the fix points at the distro's tool, not a shell command", async () => {
+  const FW = FIREWALL_EVIDENCE_COMMANDS;
   const ctx = stubCtx({
-    "nft list ruleset 2>/dev/null | head -5": "",
+    [FW.service]: "firewalld.service=inactive\nufw.service=inactive\nnftables.service=inactive\n",
+    [FW.unsupported]: "",
+    [FW.apparmorProbe]: "absent\n",
+    [FW.autoUpdateService]: "packagekit.service=inactive\ndnf-makecache.service=inactive\n",
   });
-  const fw = (await security.run(ctx)).find((f) => f.code === "security/no-firewall");
-  assert.ok(fw, "no firewall service and an empty ruleset is the no-firewall case");
+  const { state, findings } = await security.run(ctx);
+  assert.equal(state, "FINDINGS");
+  const fw = findings.find((f) => f.code === "security/no-firewall");
+  assert.ok(fw, "no firewall service, no installed components and no rules is the no-firewall case");
   // Naming the tools is fine; handing over a runnable command is not — it
   // would be wrong for every family whose front end is not the one chosen.
   assert.ok(!/\bsudo\b|`/.test(fw.fix || ""), `must not be a runnable command: ${fw.fix}`);

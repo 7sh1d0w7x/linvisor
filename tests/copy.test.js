@@ -33,9 +33,15 @@ const BANNED = [
   { re: /  +/, why: "double space" },
 ];
 
+function findingsOf(result) {
+  if (Array.isArray(result)) return result;
+  if (result && typeof result === "object" && Array.isArray(result.findings)) return result.findings;
+  return [];
+}
+
 async function sample(check) {
   try {
-    return { findings: await check.run(stub()), threw: null };
+    return { findings: findingsOf(await check.run(stub())), threw: null };
   } catch (err) {
     return { findings: [], threw: err.message };
   }
