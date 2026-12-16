@@ -37,11 +37,13 @@ function makeEl() {
     addEventListener() {},
     removeEventListener() {},
     setAttribute() {},
+    removeAttribute() {},
     getAttribute() { return null; },
     focus() {},
     scrollIntoView() {},
     querySelector() { return null; },
     querySelectorAll() { return []; },
+    children: [],
     appendChild() {},
     remove() {},
     closest() { return null; },
@@ -478,4 +480,98 @@ test("switchView: sidebar report blocks show only on Overview", () => {
   assert.equal(s.el("#sidebar").hidden, false, "the sidebar itself stays visible");
   vm.runInContext("switchView('overview')", s.ctx);
   assert.ok(blocks.every((b) => b.hidden === false), "report sections return on Overview");
+});
+
+// ---------------------------------------------------------------------------
+// Withheld / unavailable health score — a null score must never be coerced
+// to 0 or presented as a clean system.
+// ---------------------------------------------------------------------------
+
+const emptySystem = { distro: "D", kernel: "K", cores: "4", uptime: "1h" };
+
+function incompleteReport(scoreStatus) {
+  return {
+    findings: [],
+    system: emptySystem,
+    score: null,
+    scoreStatus,
+    scoreReasons: scoreStatus === "WITHHELD"
+      ? ["LEGACY_UNKNOWN", "NO_COMPLETED_EVIDENCE"]
+      : ["LEGACY_UNKNOWN", "NO_COMPLETED_EVIDENCE", "NO_SCORING_EVIDENCE"],
+    assessment: { status: "INCOMPLETE", scopeKind: "FULL", coverage: "UNKNOWN", counts: {} },
+    scoreBreakdown: [],
+    scoreDelta: null,
+    newCount: 0,
+    fixedCount: 0,
+    unchanged: 0,
+    cleanStreak: 0,
+    checksRun: 0,
+    checksSkipped: 0,
+    checksAtomicSkipped: 0,
+    skippedChecks: [],
+    checkErrors: [],
+  };
+}
+
+function renderDashboard(s, data) {
+  vm.runInContext(`render(${JSON.stringify(data)});`, s.ctx);
+  return {
+    status: s.el("#status").innerHTML,
+    report: s.el("#report").innerHTML,
+    scorenum: s.el("#scorenum").textContent,
+  };
+}
+
+for (const scoreStatus of ["WITHHELD", "UNAVAILABLE"]) {
+  test(`render: INCOMPLETE/${scoreStatus} null score never renders 0/100 or a clean state`, () => {
+    const s = makeSandbox();
+    const { status, report, scorenum } = renderDashboard(s, incompleteReport(scoreStatus));
+
+    assert.equal(scorenum, "—", "the score number is an em dash, never 0");
+    assert.match(status, new RegExp(`Score ${scoreStatus.toLowerCase()}`), "status names the withheld score");
+    assert.match(status, /id="scorenum"/);
+    assert.doesNotMatch(status + report, /\d+\/100/, "no numeric /100 score is rendered");
+    assert.doesNotMatch(status, /Health score \d+ of 100/, "no numeric ARIA health score");
+    assert.doesNotMatch(status, /pulsedot/, "no score pulse dot is drawn for a withheld score");
+    assert.doesNotMatch(status, /Everything is clean|>Healthy</i);
+    assert.match(report, /Assessment incomplete/);
+    assert.match(report, new RegExp(`score ${scoreStatus.toLowerCase()}`));
+    assert.doesNotMatch(report, /Everything is clean|No issues found on this machine/i,
+      "an incomplete assessment must not celebrate a clean machine");
+  });
+}
+
+test("render: COMPLETE/FULL/AUTHORITATIVE 100 keeps the numeric score and clean state", () => {
+  const s = makeSandbox();
+  // Deterministic reduced-motion path: animateScore() writes the final number
+  // synchronously instead of waiting for requestAnimationFrame.
+  vm.runInContext("window.matchMedia = () => ({ matches: true, addEventListener() {} });", s.ctx);
+  const control = {
+    findings: [],
+    system: emptySystem,
+    score: 100,
+    scoreStatus: "AUTHORITATIVE",
+    scoreReasons: [],
+    assessment: { status: "COMPLETE", scopeKind: "FULL", coverage: "FULL", counts: { completed: 1, applicable: 1 } },
+    scoreBreakdown: [],
+    scoreDelta: null,
+    newCount: 0,
+    fixedCount: 0,
+    unchanged: 0,
+    cleanStreak: 0,
+    checksRun: 1,
+    checksSkipped: 0,
+    checksAtomicSkipped: 0,
+    skippedChecks: [],
+    checkErrors: [],
+  };
+
+  const { status, report, scorenum } = renderDashboard(s, control);
+  assert.equal(String(scorenum), "100", "the authoritative score renders numerically");
+  assert.match(status, /Health score 100 of 100/);
+  assert.match(status, /style="left:100%"/);
+  assert.match(status, /\/100/);
+  assert.match(report, /Everything is clean/);
+  assert.match(report, /No issues found on this machine/);
+  assert.doesNotMatch(status + report, /Assessment incomplete|score withheld|score unavailable/i);
 });
