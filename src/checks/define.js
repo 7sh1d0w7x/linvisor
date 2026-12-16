@@ -14,6 +14,11 @@
  *    "ok / healthy / good" finding is only allowed when the check actually saw
  *    the underlying data (enforced by tests/contract.test.js).
  *
+ * Evidence-contract checks (opt-in) may also declare `contractVersion`,
+ * `detectionVersion`, `requiredSources` and `optionalSources`; they return an
+ * explicit outcome envelope instead of a legacy findings array, and participate
+ * in evidence identity. Legacy checks omit these fields and keep their shape.
+ *
  * `skipOnAtomic` marks a check that is meaningless on an immutable/atomic
  * system (Bazzite, Silverblue, rpm-ostree, bootc) — its conclusions would be
  * false positives there. The runner skips it centrally (instead of each check
@@ -23,6 +28,21 @@
  */
 export const ALL_KINDS = ["desktop", "laptop", "server"];
 
-export function defineCheck({ id, title, category = "system", appliesTo = ALL_KINDS, premium = false, skipOnAtomic = false, atomicReason = "", run }) {
-  return { id, title, category, appliesTo, premium, skipOnAtomic, atomicReason, run };
+export function defineCheck({ id, title, category = "system", appliesTo = ALL_KINDS, premium = false, skipOnAtomic = false, atomicReason = "", contractVersion, detectionVersion, requiredSources, optionalSources, run }) {
+  return {
+    id,
+    title,
+    category,
+    appliesTo,
+    premium,
+    skipOnAtomic,
+    atomicReason,
+    // Evidence-contract metadata is opt-in: legacy checks keep their existing
+    // shape (and unavailable identity) until they are migrated.
+    ...(contractVersion !== undefined ? { contractVersion } : {}),
+    ...(detectionVersion !== undefined ? { detectionVersion } : {}),
+    ...(requiredSources !== undefined ? { requiredSources } : {}),
+    ...(optionalSources !== undefined ? { optionalSources } : {}),
+    run,
+  };
 }

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { detectDistro } from "../src/distro.js";
 import { loadThresholds } from "../src/thresholds.js";
-import { ssh } from "../src/checks/ssh.js";
+import { ssh, SSH_EVIDENCE_COMMANDS } from "../src/checks/ssh.js";
 import { snap } from "../src/checks/snap.js";
 import { zram } from "../src/checks/zram.js";
 import { locales } from "../src/checks/locales.js";
@@ -25,57 +25,89 @@ function stubCtx(map, osRelease = { id: "bazzite", id_like: "fedora" }) {
     run: async (cmd) => {
       const entry = map[cmd];
       if (entry === undefined) return { ok: false, code: 1, stdout: "", stderr: "" };
+      if (entry && typeof entry === "object") return entry;
       return { ok: true, code: 0, stdout: entry, stderr: "" };
     },
   };
 }
 
-const SSH_CFG = "grep -rhE '^\\s*(PermitRootLogin|PasswordAuthentication)\\s+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null";
+const SSH = SSH_EVIDENCE_COMMANDS;
+const SSH_ACTIVE = "sshd.service=active\nssh.service=inactive\nsshd.socket=inactive\nssh.socket=inactive\n";
+const SSH_INACTIVE = "sshd.service=inactive\nssh.service=inactive\nsshd.socket=inactive\nssh.socket=inactive\n";
+const SSH_CLEAN_RESOLVED = "permitrootlogin prohibit-password\npasswordauthentication no\n";
 
-test("ssh: silent when no SSH server is installed", async () => {
-  const ctx = stubCtx({});
-  assert.deepEqual(await ssh.run(ctx), []);
+function sshMap(overrides = {}) {
+  return {
+    [SSH.service]: SSH_ACTIVE,
+    [SSH.binary]: "/usr/sbin/sshd\n",
+    [SSH.mainProbe]: "readable\n",
+    [SSH.dropinProbe]: "absent\n",
+    [SSH.mainRead]: "PermitRootLogin no\nPasswordAuthentication no\n",
+    [SSH.dropinsRead]: "",
+    [SSH.resolved]: SSH_CLEAN_RESOLVED,
+    ...overrides,
+  };
+}
+
+test("ssh: positive absence of server is a policy skip, not NOT_APPLICABLE", async () => {
+  const ctx = stubCtx(sshMap({
+    [SSH.service]: SSH_INACTIVE,
+    [SSH.binary]: { ok: false, code: 1, stdout: "", stderr: "" },
+  }));
+  const out = await ssh.run(ctx);
+  assert.equal(out.state, "SKIPPED");
+  assert.deepEqual(out.findings, []);
+  assert.deepEqual(out.reasons.map((r) => r.code), ["POLICY_SKIP"]);
 });
 
 test("ssh: root login with password is high severity", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active sshd 2>/dev/null": "active",
-    [SSH_CFG]: "PermitRootLogin yes\nPasswordAuthentication yes\n",
-  });
-  const findings = await ssh.run(ctx);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].severity, "high");
-  assert.match(findings[0].code, /ssh\/root-password/);
+  const ctx = stubCtx(sshMap({
+    [SSH.mainRead]: "PermitRootLogin yes\nPasswordAuthentication yes\n",
+    [SSH.resolved]: "permitrootlogin yes\npasswordauthentication yes\n",
+  }));
+  const out = await ssh.run(ctx);
+  assert.equal(out.state, "FINDINGS");
+  assert.equal(out.evidence.requiredComplete, true);
+  assert.equal(out.findings.length, 1);
+  assert.equal(out.findings[0].severity, "high");
+  assert.match(out.findings[0].code, /ssh\/root-password/);
 });
 
-test("ssh: root login key-only still allows password mode is medium", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active sshd 2>/dev/null": "active",
-    [SSH_CFG]: "PermitRootLogin yes\nPasswordAuthentication no\n",
-  });
-  const findings = await ssh.run(ctx);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].severity, "medium");
-  assert.match(findings[0].code, /ssh\/root-login/);
+test("ssh: root login without password is medium severity", async () => {
+  const ctx = stubCtx(sshMap({
+    [SSH.mainRead]: "PermitRootLogin yes\nPasswordAuthentication no\n",
+    [SSH.resolved]: "permitrootlogin yes\npasswordauthentication no\n",
+  }));
+  const out = await ssh.run(ctx);
+  assert.equal(out.state, "FINDINGS");
+  assert.equal(out.findings.length, 1);
+  assert.equal(out.findings[0].severity, "medium");
+  assert.match(out.findings[0].code, /ssh\/root-login/);
 });
 
-test("ssh: last drop-in wins (prohibit-password overrides earlier yes)", async () => {
-  const ctx = stubCtx({
-    "systemctl is-active sshd 2>/dev/null": "active",
-    [SSH_CFG]: "PermitRootLogin yes\nPermitRootLogin prohibit-password\n",
-  });
-  const findings = await ssh.run(ctx);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].code, /ssh\/ok/);
+test("ssh: first obtained PermitRootLogin wins when resolved config is unavailable", async () => {
+  const ctx = stubCtx(sshMap({
+    [SSH.mainRead]: "PermitRootLogin yes\nPermitRootLogin prohibit-password\nPasswordAuthentication no\n",
+    [SSH.resolved]: { ok: false, code: 1, stdout: "", stderr: "" },
+  }));
+  const out = await ssh.run(ctx);
+  assert.equal(out.state, "PARTIAL");
+  assert.equal(out.evidence.requiredComplete, false);
+  assert.equal(out.findings.length, 1);
+  assert.equal(out.findings[0].severity, "medium");
+  assert.match(out.findings[0].code, /ssh\/root-login/);
 });
 
-test("ssh: sane config (or defaults) is informational", async () => {
-  const ctx = stubCtx({ "systemctl is-active sshd 2>/dev/null": "active" });
-  const findings = await ssh.run(ctx);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].code, /ssh\/ok/);
+test("ssh: sane resolved config is informational and complete", async () => {
+  const ctx = stubCtx(sshMap());
+  const out = await ssh.run(ctx);
+  assert.equal(out.state, "FINDINGS");
+  assert.equal(out.evidence.requiredComplete, true);
+  assert.equal(out.findings.length, 1);
+  assert.equal(out.findings[0].severity, "info");
+  assert.match(out.findings[0].code, /ssh\/ok/);
+  assert.match(out.findings[0].evidence, /on-disk/);
+  assert.match(out.findings[0].evidence, /running daemon.*not queried/i);
 });
 
 test("snap: silent when snap is not installed", async () => {
@@ -758,19 +790,15 @@ test("snap: an unreadable refresh list is a skip, never 'up to date'", async () 
   assert.doesNotMatch(findings[0].title, /up to date/i);
 });
 
-test("ssh: an unreadable config is a skip, not assumed defaults", async () => {
-  const ctx = {
-    osRelease: { id: "fedora", id_like: "fedora" },
-    dist: detectDistro({ id: "fedora", id_like: "fedora" }),
-    thresholds: {},
-    run: async (cmd) => {
-      if (cmd.includes("systemctl is-active sshd")) return { ok: true, code: 0, stdout: "active\n", stderr: "" };
-      if (cmd.startsWith("grep -rhE")) return { ok: false, code: 2, stdout: "", stderr: "Permission denied" };
-      return { ok: false, code: 1, stdout: "", stderr: "" };
-    },
-  };
-  const findings = await ssh.run(ctx);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].code, "ssh/skipped");
-  assert.doesNotMatch(findings[0].title, /reasonably/i);
+test("ssh: an unreadable config is UNAVAILABLE, not assumed defaults", async () => {
+  const ctx = stubCtx(sshMap({
+    [SSH.mainProbe]: "unreadable\n",
+  }));
+  const out = await ssh.run(ctx);
+  assert.equal(out.state, "UNAVAILABLE");
+  assert.equal(out.evidence.requiredComplete, false);
+  assert.deepEqual(out.reasons.map((r) => r.code), ["PERMISSION_DENIED"]);
+  assert.equal(out.findings.length, 1);
+  assert.equal(out.findings[0].code, "ssh/skipped");
+  assert.doesNotMatch(out.findings[0].title, /reasonably/i);
 });

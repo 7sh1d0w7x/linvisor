@@ -27,6 +27,21 @@ for (const c of checks) {
   out.push(`| \`${c.id}\` — ${c.title} | ${c.category} | ${codes || "—"} | ${c.appliesTo.join("/")} |`);
 }
 out.push("");
+const migrated = checks.filter((c) => Number.isInteger(c.contractVersion) && Number.isInteger(c.detectionVersion));
+if (migrated.length > 0) {
+  out.push("## Evidence-contract checks");
+  out.push("");
+  out.push("Migrated checks return explicit outcome envelopes and publish version/evidence-source metadata for the assessment engine. `ssh` distinguishes declared on-disk configuration (`sshd_config` plus a standard drop-in `Include`), resolved on-disk configuration (`sshd -T`; not the running daemon's loaded configuration) and observed runtime state (`systemctl is-active` for both `sshd`/`ssh` service and socket units, plus `sshd` binary discovery with sbin fallbacks). Match blocks and unsupported `Include` paths are incomplete; an absent drop-in directory is normal while an unreadable included drop-in is unavailable evidence; positive absence of service/socket and binary is `SKIPPED`/`POLICY_SKIP`, not profile/atomic `NOT_APPLICABLE`.");
+  out.push("");
+  out.push("| Check | Contract | Detection | Required sources | Optional sources |");
+  out.push("|---|---|---|---|---|");
+  for (const c of migrated) {
+    const req = (c.requiredSources || []).map((x) => `\`${x}\``).join(", ") || "—";
+    const opt = (c.optionalSources || []).map((x) => `\`${x}\``).join(", ") || "—";
+    out.push(`| \`${c.id}\` | ${c.contractVersion} | ${c.detectionVersion} | ${req} | ${opt} |`);
+  }
+}
+out.push("");
 out.push("See `docs/severity.md` for how severities are decided, and `src/fix.js` for the safe-fix catalogue.");
 
 const file = join(import.meta.dirname, "..", "docs", "checks.md");

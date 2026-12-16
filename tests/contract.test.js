@@ -11,6 +11,13 @@ import { normalizeFindings, invalidFindings } from "../src/findings.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+/** Legacy checks return arrays; evidence-contract checks return an outcome envelope. */
+function findingsOf(result) {
+  if (Array.isArray(result)) return result;
+  if (result && typeof result === "object" && Array.isArray(result.findings)) return result.findings;
+  return [];
+}
+
 /**
  * A stub ctx where every command fails (missing tools, empty output). This is
  * the fallback path every check must survive, and whatever it returns still
@@ -40,7 +47,7 @@ test("every free check survives an all-fail run without throwing", async () => {
 test("every free check's all-fail output satisfies the finding contract", async () => {
   const ctx = stubCtx();
   for (const c of checks) {
-    const findings = await c.run(ctx);
+    const findings = findingsOf(await c.run(ctx));
     const normalized = normalizeFindings(findings.map((f) => ({ ...f, check: c.id })));
     const malformed = invalidFindings(normalized);
     assert.deepEqual(
@@ -55,7 +62,7 @@ test("every finding code is explicit or dedupe-backed (stable identity)", async 
   const ctx = stubCtx();
   for (const c of checks) {
     const src = readFileSync(join(ROOT, "src/checks", `${c.id}.js`), "utf8");
-    const findings = await c.run(ctx);
+    const findings = findingsOf(await c.run(ctx));
     const normalized = normalizeFindings(findings.map((f) => ({ ...f, check: c.id })));
     for (const f of normalized) {
       const explicit = new RegExp(`["'\`]${f.code}["'\`]`).test(src);
@@ -90,7 +97,7 @@ test("no check claims health from missing data", async () => {
   // would be a lie. Checks must stay silent or emit an explicit skipped one.
   const ctx = stubCtx();
   for (const c of checks) {
-    const findings = await c.run(ctx);
+    const findings = findingsOf(await c.run(ctx));
     for (const f of findings) {
       assert.ok(
         !/^[a-z0-9-]+\/(?:ok|healthy|good|fine)$/.test(f.code),
@@ -130,7 +137,7 @@ test("log-reading checks do not claim health when the log is unreadable", async 
   for (const id of ["fs", "oom", "hardware", "gpu-errors", "bringup"]) {
     const check = checks.find((c) => c.id === id);
     assert.ok(check, `${id} is registered`);
-    const findings = await check.run(ctx);
+    const findings = findingsOf(await check.run(ctx));
     assert.ok(
       !findings.some((f) => /\/ok$/.test(f.code)),
       `${id}: claimed health while the kernel log was unreadable: ${JSON.stringify(findings.map((f) => f.code))}`,

@@ -62,4 +62,12 @@ Total: **55 checks** → **202 codes**.
 | `boot` — Boot partition | system | `boot/full` (high/medium)<br>`boot/no-config` (medium)<br>`boot/ok` (info) | desktop/laptop/server |
 | `cache` — Cache and trash | system | `cache/large` (info/medium)<br>`cache/ok` (info)<br>`cache/trash` (info/medium) | desktop/laptop |
 
+## Evidence-contract checks
+
+Migrated checks return explicit outcome envelopes and publish version/evidence-source metadata for the assessment engine. `ssh` distinguishes declared on-disk configuration (`sshd_config` plus a standard drop-in `Include`), resolved on-disk configuration (`sshd -T`; not the running daemon's loaded configuration) and observed runtime state (`systemctl is-active` for both `sshd`/`ssh` service and socket units, plus `sshd` binary discovery with sbin fallbacks). Match blocks and unsupported `Include` paths are incomplete; an absent drop-in directory is normal while an unreadable included drop-in is unavailable evidence; positive absence of service/socket and binary is `SKIPPED`/`POLICY_SKIP`, not profile/atomic `NOT_APPLICABLE`.
+
+| Check | Contract | Detection | Required sources | Optional sources |
+|---|---|---|---|---|
+| `ssh` | 1 | 2 | `file:/etc/ssh/sshd_config`, `cmd:sshd -T`, `cmd:systemctl is-active sshd.service,ssh.service,sshd.socket,ssh.socket` | `dir:/etc/ssh/sshd_config.d (optional; absent is normal, required when included by sshd_config)`, `cmd:sshd binary discovery (PATH + /usr/sbin,/usr/local/sbin,/sbin fallbacks)` |
+
 See `docs/severity.md` for how severities are decided, and `src/fix.js` for the safe-fix catalogue.
