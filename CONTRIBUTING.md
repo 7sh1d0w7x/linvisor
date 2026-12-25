@@ -87,16 +87,54 @@ edition, and a guard test (`tests/open-core.test.js`) fails the suite if a
 appears in it. That guard exists so users can trust this edition is complete
 rather than crippled — please do not work around it.
 
-The core loads the private package through one documented interface:
+The private package integrates through the versioned **Pro API v1** contract:
 
 ```js
-init(core) → { checks, licensing }
+// module exports (or the object returned by init()):
+//   apiVersion: 1
+//   coreVersion: "<the synchronized LinVisor product version>"
+export function init(core) {
+  return { checks, licensing };
+}
 ```
+
+What the contract guarantees and requires:
+
+- **Versions are independent.** `PRO_API_VERSION` (currently `1`) versions this
+  integration contract; `coreVersion` is the LinVisor product/package version
+  from `package.json`. Free and Pro package versions stay synchronized (for
+  example both `1.0.0-rc` or both `1.0.0`); a mismatched or missing version
+  rejects the module with a diagnostic and falls back to the Free edition.
+- **The core API is injected, never imported.** `core` carries `apiVersion`,
+  `coreVersion`, the read-only command/parsing helpers (`run`, `lines`, `num`,
+  `shq`, `journalLines`, `parseSize`, `fmtBytes`, `plural`, `TIMEOUT_MS`),
+  `defineCheck`, `finding`, `configuredKey`, the evidence helpers
+  `checkOutcome`, `probeFailureReason`, `chooseFailureReason`, and the shared
+  read-only probes `detectContainer`, `kernelLogSource`, `kernelLogReadable`.
+  The Pro package must not import files from `src/`.
+- **Every Pro check is an audited evidence check.** It must declare positive
+  integer `contractVersion` and `detectionVersion` plus `requiredSources` and
+  `optionalSources` string arrays, and its `id` must be unique across built-in,
+  Pro and user-plugin checks. It should return envelopes built with
+  `core.checkOutcome(...)`; complete `PASS`/`FINDINGS` envelopes must set
+  `requiredComplete: true` and satisfy the normal finding/evidence rules. Legacy
+  findings arrays are classified `UNKNOWN` and can never authorize an
+  authoritative score (the loader rejects malformed check metadata up front).
+- **Licensing is a narrow interface.** `licensing` must be an object exposing
+  `info(key)` returning `{ active, tier?, sub?, expiresAt?, reason? }`; an
+  optional `isActive(key)` must be a function if present. Key verification
+  itself stays in the private package.
+- **Validation is fail-closed, not a sandbox.** A module that fails import,
+  initialization, version, check-metadata or licensing-structure validation is
+  rejected with a stderr warning and the run continues as the Free edition.
+  Like plugins, an installed Pro module is trusted executable code with the
+  user's privileges — only install modules from sources you trust.
 
 So, for a contribution here:
 
-- The loader contract is pinned by a fixture in `tests/open-core.test.js`. Keep
-  it working; changing it breaks the private package.
+- The loader contract is pinned by synthetic fixtures in
+  `tests/open-core.test.js` and `tests/pro-api.test.js`. Keep them working;
+  changing the contract breaks the private package.
 - Premium checks are written in the maintainer's private repository, not as a PR
   here. If you have an idea for one, open an issue describing it instead.
 - `defineCheck` carries the `premium` marker for those checks, but that is the

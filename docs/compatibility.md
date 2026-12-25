@@ -18,7 +18,7 @@ CHANGELOG entry that says so):
 | Config file | documented keys in `~/.config/linvisor/config.json` (ignore list, thresholds) | [docs/configuration.md](configuration.md) |
 | Threshold names | the keys accepted by the config and `--thresholds-set` | [docs/configuration.md](configuration.md) |
 | Check (plugin) shape | `id`, `title`, `category`, `appliesTo`, `run(ctx)` and the finding fields | [docs/configuration.md](configuration.md#plugins-custom-checks) |
-| Pro loader contract | `init(core) → { checks, licensing }` | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| Pro loader contract | Pro API v1: `init(core) → { checks, licensing }`, `apiVersion: 1`, synchronized `coreVersion`, evidence-check metadata and `licensing.info(key)` | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Support bundle | `kind: "support-bundle"`, `schemaVersion: 1` | [docs/integrations.md](integrations.md) |
 
 **Finding codes deserve their own sentence.** They are what `--ignore-code`,
@@ -37,6 +37,32 @@ already enforced in code (`src/schema.js`):
   version and updates the schema document in the same change.
 - Every emitted top-level key stays documented, and
   `tests/output-drift.test.js` fails when the report and the schema disagree.
+
+### Pro add-on API v1
+
+The private add-on integrates through a versioned, fail-closed contract (full
+details in [CONTRIBUTING.md](../CONTRIBUTING.md#pro-premium-checks)):
+
+- **API and product versions are separate.** `PRO_API_VERSION` is `1` and only
+  moves for a breaking change to the add-on contract. `coreVersion` is the
+  synchronized LinVisor product/package version (`package.json`), for example
+  both packages at `0.9.2`, then coordinated `1.0.0-rc` and `1.0.0` releases.
+  The Pro module must declare `apiVersion: 1` and the exact matching
+  `coreVersion`; missing or mismatched metadata rejects it with a warning and
+  the run stays on the Free edition.
+- **The core injects the API.** `CORE_API` exposes `apiVersion`, `coreVersion`,
+  read-only helpers, and the evidence helpers `checkOutcome`,
+  `probeFailureReason`, `chooseFailureReason` so the private package never
+  imports `src/` files.
+- **Pro checks use the same evidence rules.** Each check declares
+  `contractVersion`, `detectionVersion`, `requiredSources` and
+  `optionalSources`; IDs are unique across built-ins, Pro and plugins. Explicit
+  outcome envelopes participate in assessment, score eligibility, evidence
+  identity, history, JSON and dashboard/export consumers. Legacy findings
+  arrays remain `UNKNOWN` and non-authoritative.
+- **Licensing stays inside the private package.** The core only relays
+  `licensing.info(key)` results. A rejected or malformed module never corrupts
+  a Free report.
 
 ## What is internal
 

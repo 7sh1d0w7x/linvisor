@@ -19,6 +19,7 @@ import { dirname } from "node:path";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(ROOT, "src");
+const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 
 function listFiles(dir) {
   const out = [];
@@ -46,11 +47,13 @@ test("guard: no bundled premium checks directory", () => {
   assert.ok(!existsSync(join(SRC, "checks", "pro")), "src/checks/pro must not exist in the free edition");
 });
 
-test("loader contract: init(core) → { checks, licensing } registers premium checks", async () => {
+test("loader contract: Pro API v1 init(core) → { checks, licensing } registers premium checks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ld-pro-module-"));
   const entry = join(dir, "fake-pro.mjs");
   writeFileSync(entry, `
-    export function init({ defineCheck, finding }) {
+    export const apiVersion = 1;
+    export const coreVersion = ${JSON.stringify(pkg.version)};
+    export function init({ defineCheck, finding, checkOutcome }) {
       return {
         checks: [
           defineCheck({
@@ -59,15 +62,22 @@ test("loader contract: init(core) → { checks, licensing } registers premium ch
             category: "pro",
             premium: true,
             appliesTo: ["desktop", "laptop", "server"],
+            contractVersion: 1,
+            detectionVersion: 1,
+            requiredSources: ["cmd:fixture"],
+            optionalSources: [],
             async run() {
-              return [finding({
-                severity: "info",
-                code: "fixture/ok",
-                title: "Fixture ran",
-                detail: null,
-                evidence: null,
-                fix: null,
-              })];
+              return checkOutcome("FINDINGS", {
+                requiredComplete: true,
+                findings: [finding({
+                  severity: "info",
+                  code: "fixture/ok",
+                  title: "Fixture ran",
+                  detail: null,
+                  evidence: null,
+                  fix: null,
+                })],
+              });
             },
           }),
         ],
@@ -89,12 +99,15 @@ test("loader contract: init(core) → { checks, licensing } registers premium ch
   resetProState();
   try {
     const state = await loadProModule();
+    assert.equal(state.error, null);
     assert.equal(state.checks.length, 1);
     assert.equal(state.checks[0].id, "fixture-pro");
     assert.equal(state.checks[0].premium, true);
-    // The finding factory was injected and works inside the module:
+    // The injected outcome/finding factories work inside the module:
     const produced = await state.checks[0].run({ run: async () => ({ ok: true, stdout: "", stderr: "" }) });
-    assert.equal(produced[0].code, "fixture/ok");
+    assert.equal(produced.state, "FINDINGS");
+    assert.equal(produced.evidence.requiredComplete, true);
+    assert.equal(produced.findings[0].code, "fixture/ok");
     // Licensing relay: core asks, module answers.
     assert.equal(licenseMod.isPro(), true);
     assert.equal(licenseMod.proInfo().tier, "pro");

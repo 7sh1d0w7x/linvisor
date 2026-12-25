@@ -899,10 +899,16 @@ export async function main(argv) {
   // --check. The key can live in LINVISOR_LICENSE or config.licenseKey.
   // Load the optional Pro add-on first — isPro() reflects what it reports.
   const proState = await loadProModule();
+  if (proState.error) {
+    console.error(`linvisor: Pro add-on rejected: ${proState.error} — continuing with the Free edition`);
+  }
   const pro = isPro();
+  const proChecks = pro ? proState.checks : [];
   const builtinIds = new Set(CHECKS.map((c) => c.id));
+  const proIds = new Set(proChecks.map((c) => c.id));
   const pluginEntries = await loadPluginEntries();
   const activePlugins = []; // { check, file } — what --plugins reports
+  const activePluginIds = new Set();
   for (const entry of pluginEntries) {
     if (!entry.check) {
       console.error(entry.warning);
@@ -912,10 +918,19 @@ export async function main(argv) {
       console.error(`linvisor: plugin "${entry.check.id}" collides with a built-in check — skipping`);
       continue;
     }
+    if (proIds.has(entry.check.id)) {
+      console.error(`linvisor: plugin "${entry.check.id}" collides with a Pro check — skipping`);
+      continue;
+    }
+    if (activePluginIds.has(entry.check.id)) {
+      console.error(`linvisor: plugin "${entry.check.id}" collides with an earlier plugin check — skipping`);
+      continue;
+    }
+    activePluginIds.add(entry.check.id);
     activePlugins.push({ check: entry.check, file: entry.file });
   }
   const plugins = activePlugins.map((p) => p.check);
-  const checks = [...CHECKS, ...(pro ? proState.checks : []), ...plugins];
+  const checks = [...CHECKS, ...proChecks, ...plugins];
 
   // --license: report the Pro add-on status and exit.
   if (args.license) {

@@ -127,7 +127,8 @@ restriction, and a plugin can do anything the CLI can. Only install plugins you
 would run directly.
 
 Plugins show up in `--list`, are gated by `appliesTo` like built-ins, and are
-runnable with `--check example`. A broken or id-colliding plugin is skipped
+runnable with `--check example`. Check IDs must be unique across built-in, Pro
+and user-plugin checks: a broken, duplicate or id-colliding plugin is skipped
 with a warning — it never takes down a run.
 
 `--plugins` is the provenance view: one line per active plugin,

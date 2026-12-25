@@ -10,7 +10,7 @@
  * premium features simply do not exist (not listed, not run, not gated
  * behind nag screens).
  */
-import { loadProModule, proState } from "./pro.js";
+import { proState } from "./pro.js";
 import { configuredKey } from "./config.js";
 
 export { configuredKey };
@@ -24,19 +24,30 @@ export function isPro() {
   return proInfo().active;
 }
 
+function actual(value) {
+  return typeof value === "string" ? value : null;
+}
+
+function expiry(value) {
+  return value === null || typeof value === "string" ? value : null;
+}
+
 /**
  * Human-readable license status for `--license` and --self-test.
  * Synchronous on purpose: cli.js awaits loadProModule() once at startup,
  * after which this reflects the module's verdict (or its absence).
  */
 export function proInfo() {
-  if (!loadProModuleSynced()) {
+  const state = proState();
+  if (!state.loaded || !state.licensing) {
     return {
       active: false,
       tier: null,
       sub: null,
       expiresAt: null,
-      reason: "LinVisor Pro is not installed — it ships as a separate add-on (see README #tiers)",
+      reason: state.error
+        ? `LinVisor Pro module unavailable: ${state.error}`
+        : "LinVisor Pro is not installed — it ships as a separate add-on (see README #tiers)",
     };
   }
   const key = configuredKey();
@@ -44,16 +55,19 @@ export function proInfo() {
     return { active: false, tier: null, sub: null, expiresAt: null, reason: "no license key configured (set LINVISOR_LICENSE or config.licenseKey)" };
   }
   try {
-    return proState().licensing.info(key);
+    const result = state.licensing.info(key);
+    if (result === null || typeof result !== "object" || Array.isArray(result)
+      || typeof result.active !== "boolean") {
+      return { active: false, tier: null, sub: null, expiresAt: null, reason: "Pro module returned a malformed license status" };
+    }
+    return {
+      active: result.active,
+      tier: actual(result.tier),
+      sub: actual(result.sub),
+      expiresAt: expiry(result.expiresAt),
+      reason: actual(result.reason) ?? (result.active ? null : "license inactive"),
+    };
   } catch (err) {
     return { active: false, tier: null, sub: null, expiresAt: null, reason: `Pro module error: ${err?.message || err}` };
   }
-}
-
-// proState().loaded is true only after cli.js awaits loadProModule() at
-// startup; direct imports of license.js before that see "not installed",
-// which keeps this module synchronous for all callers.
-function loadProModuleSynced() {
-  const s = proState();
-  return s.loaded && !!s.licensing;
 }

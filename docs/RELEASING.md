@@ -3,6 +3,15 @@
 How a version goes from this repo to downloadable artifacts on
 <https://github.com/7sh1d0w7x/linvisor/releases>.
 
+## Coordinated Free/Pro versions
+
+`package.json` is the authoritative Free product/package version. The private
+Pro package's own version and the `coreVersion` it declares must match it for
+every release, including coordinated `1.0.0-rc` and `1.0.0` cuts.
+`PRO_API_VERSION` (`src/pro.js`) versions the add-on contract independently and
+stays `1` unless that contract breaks. A mismatched Pro module is rejected with
+a warning and the CLI continues on the Free edition.
+
 ## Release checklist
 
 Patch = fixes only, minor = new checks or flags. At 0.x anything may change
