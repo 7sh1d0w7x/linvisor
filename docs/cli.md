@@ -50,7 +50,7 @@ STATUS (`SCORE 77/100 = 100 −15 disk/full …`), pinned by tests so
 --interactive     browse findings in an interactive terminal UI (needs a TTY)
 --notify          desktop notification (notify-send) when new issues appear
 --self-test       explain the environment: distro, profile, which checks run
---web             open the visual dashboard in your browser (recommended)
+--web             open the visual dashboard in your browser (interactive terminal; prints a pairing code)
 --ai              add an AI summary in plain English (needs LLM_API_KEY)
 --ai-local        same, but use a local Ollama model (no cloud, fully private)
 --html <path>     save a standalone HTML report (open in any browser)

@@ -359,7 +359,7 @@ async function loadSettingsIgnore() {
 
 async function fetchSettingsSchedule() {
   try {
-    const res = await fetch("/api/schedule", { cache: "no-store" });
+    const res = await apiFetch("/api/schedule");
     if (!res.ok) return { ok: false, error: "HTTP " + res.status };
     const j = await res.json();
     if (!j || !j.schedule) return { ok: false };

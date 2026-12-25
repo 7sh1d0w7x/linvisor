@@ -42,12 +42,9 @@ function readThresholdInputs(root) {
 
 async function fetchThresholdsJson() {
   try {
-    const r = await fetch("/api/thresholds", { cache: "no-store" });
+    const url = isDesktop() ? "http://127.0.0.1:17321/thresholds" : "/api/thresholds";
+    const r = await apiFetch(url);
     if (r.ok) return await r.json();
-  } catch {}
-  try {
-    const r2 = await fetch("http://127.0.0.1:17321/thresholds", { cache: "no-store" });
-    if (r2.ok) return await r2.json();
   } catch {}
   return null;
 }
@@ -55,14 +52,12 @@ async function fetchThresholdsJson() {
 async function postThresholdsJson(data) {
   const payload = JSON.stringify({ thresholds: data });
   try {
-    const r = await fetch("/api/thresholds", { method: "POST", headers: { "Content-Type": "application/json" }, body: payload });
-    if (r.ok) return true;
-  } catch {}
-  try {
-    const r2 = await fetch("http://127.0.0.1:17321/thresholds", { method: "POST", headers: { "Content-Type": "application/json" }, body: payload });
-    return r2.ok;
-  } catch {}
-  return false;
+    const url = isDesktop() ? "http://127.0.0.1:17321/thresholds" : "/api/thresholds";
+    const r = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload });
+    return r.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function loadThresh() {

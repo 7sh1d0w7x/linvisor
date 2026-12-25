@@ -10,8 +10,25 @@ linvisor --web
 ```
 
 Opens the dashboard in your browser at `127.0.0.1:43901` (a stable, predictable
-URL — a second instance falls back to a free port instead of crashing). The
-frontend is a single self-contained `src-gui/index.html` built from
+URL — a second instance falls back to a free port instead of crashing).
+
+`--web` requires an interactive terminal. It prints the dashboard URL and a
+terminal-only pairing code; on first load (and again after a refresh) the
+dashboard asks for that code. The code is exchanged over loopback via
+`POST /api/pair`, and the issued session capability is kept only in memory —
+never in URLs, public HTML, logs, reports, support bundles or `localStorage`.
+Non-interactive `--web` runs (pipes, cron, redirected stdout) fail closed with
+exit code 2; use the CLI, `--json`, `--html`, or the desktop app for
+automation.
+
+Loopback API endpoints require that per-launch session capability (unpaired
+clients receive `401`). `GET`/`HEAD` reads are read-only; re-runs, history
+saves and configuration edits use authorized `POST` requests. The pairing
+code and session capability are reusable bearer credentials for the lifetime
+of the process; they are not an OS sandbox and do not provide replay
+prevention against a compromised same-user environment.
+
+The frontend is a single self-contained `src-gui/index.html` built from
 `src-gui/` via `npm run build:gui`; `--web`, the desktop app and `--html`
 exports all consume the same file. No frameworks; Inter and JetBrains Mono are
 bundled as subsetted WOFF (SIL OFL 1.1) so the interface is identical across
@@ -154,10 +171,10 @@ focus is visible via `:focus-visible`; all motion honours
 `scripts/check-contrast.mjs` (0 failures in all three themes).
 
 **Daily-check strip:** answers whether the machine checks itself tomorrow. It
-reads the user timer state from `GET /api/schedule` (read-only) and shows
-**on**, **off** (with a copy of `linvisor --install-timer`) or **needs
-attention**, plus the browser-alert state. It stays hidden in static `--html`
-exports.
+reads the user timer state from `GET /api/schedule` (read-only, using the
+paired session capability) and shows **on**, **off** (with a copy of
+`linvisor --install-timer`) or **needs attention**, plus the browser-alert
+state. It stays hidden in static `--html` exports.
 
 **Static exports (`--html`):** embed the report payload and the full dashboard;
 re-run, server-backed settings, schedule and stored history are unavailable

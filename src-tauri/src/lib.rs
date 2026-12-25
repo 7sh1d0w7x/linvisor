@@ -30,19 +30,136 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tauri::webview::PageLoadEvent;
 use tauri::Manager;
 use tauri_plugin_autostart::ManagerExt;
 
-/// Loopback port the report server listens on. Fixed so the frontend can find
-/// it without any IPC. Must match the URL in `src-gui/index.html`.
+/// Loopback port the report server listens on. Must match the URL in
+/// `src-gui/js/api.js`. Capability injection/fail-closed startup prevents an
+/// unrelated local process on this port from being mistaken for our backend.
 const REPORT_PORT: u16 = 17321;
 
-/// A report may be served from cache for this long unless `?refresh=1`.
+/// Header carrying the per-launch session capability. Never a URL/cookie.
+const CAPABILITY_HEADER: &str = "x-linvisor-capability";
+/// 32 random bytes (256 bits) rendered as lowercase hex.
+const CAPABILITY_BYTES: usize = 32;
+/// Hard cap for a single raw request head + body read.
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
+
+/// A report may be served from cache for this long unless a POST /report
+/// explicitly re-runs the checks.
 const REPORT_TTL: Duration = Duration::from_secs(10);
 /// Check metadata is static; cache it far longer.
 const CHECKS_TTL: Duration = Duration::from_secs(300);
 
 type Cache = Arc<Mutex<Option<(Instant, Vec<u8>)>>>;
+
+/// Process-local session state. The capability is generated on launch, lives
+/// only in memory and is invalidated when the process exits/restarts. It is
+/// injected into the webview only after the loopback listener is bound.
+struct ApiState {
+    capability: String,
+    ready: AtomicBool,
+    startup_error: Mutex<Option<String>>,
+}
+
+impl ApiState {
+    fn with_capability(capability: String) -> Self {
+        Self {
+            capability,
+            ready: AtomicBool::new(false),
+            startup_error: Mutex::new(None),
+        }
+    }
+
+    fn capability(&self) -> &str {
+        &self.capability
+    }
+
+    fn mark_ready(&self) {
+        self.ready.store(true, Ordering::SeqCst);
+    }
+
+    fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    fn fail(&self, message: String) {
+        *self.startup_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+    }
+
+    fn startup_error(&self) -> Option<String> {
+        self.startup_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+/// 256-bit unguessable capability from the OS CSPRNG; hex avoids quoting or
+/// URL-encoding ambiguity. Failure is fatal to startup (caller fails closed).
+fn generate_capability() -> Result<String, String> {
+    let mut bytes = [0u8; CAPABILITY_BYTES];
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|e| format!("could not open /dev/urandom: {e}"))?;
+    file.read_exact(&mut bytes)
+        .map_err(|e| format!("could not read secure randomness: {e}"))?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(CAPABILITY_BYTES * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    Ok(out)
+}
+
+/// Constant-time byte comparison for equal-length values.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn capability_matches(provided: Option<&str>, expected: &str) -> bool {
+    let Some(provided) = provided else {
+        return false;
+    };
+    !expected.is_empty() && constant_time_eq(provided.as_bytes(), expected.as_bytes())
+}
+
+/// JavaScript injected into the webview once the session state is settled.
+/// On startup failure this publishes only an error, never the capability, so
+/// a process squatting on the fixed port can never receive the token.
+fn injection_script(state: &ApiState) -> Option<String> {
+    if let Some(error) = state.startup_error() {
+        let encoded = serde_json::to_string(&error)
+            .unwrap_or_else(|_| "\"LinVisor could not start its local service.\"".to_string());
+        return Some(format!(
+            "window.__LINVISOR_API_ERROR__ = {encoded}; window.dispatchEvent(new Event(\"linvisor:session\"));"
+        ));
+    }
+    if !state.is_ready() {
+        return None;
+    }
+    let encoded = serde_json::to_string(state.capability()).unwrap_or_else(|_| "\"\"".to_string());
+    Some(format!(
+        "window.__LINVISOR_API_CAPABILITY__ = {encoded}; window.dispatchEvent(new Event(\"linvisor:session\"));"
+    ))
+}
+
+fn is_app_origin(scheme: &str, host: &str) -> bool {
+    (scheme == "tauri" && host == "localhost")
+        || (matches!(scheme, "http" | "https") && host == "tauri.localhost")
+}
+
+fn bind_report_listener(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(("127.0.0.1", port))
+}
 
 /// TTL cache with single-flight: the mutex is held for the entire collection,
 /// so a burst of requests (a drive-by page, repeated polls) triggers exactly
@@ -256,17 +373,11 @@ fn run_cli(root: &PathBuf, node: &PathBuf, args: &[&str]) -> (i32, String, Strin
 ///
 /// Requests are guarded like the CLI dashboard's server (src/web.js):
 /// loopback Host headers only (anti DNS-rebinding), cross-origin writes
-/// refused (CSRF), and CORS reads allowed only for our own origins — never
-/// a wildcard, so no website can read the report from the user's browser.
-fn serve_report(root: PathBuf, node: PathBuf) {
+/// refused (CSRF), CORS reads allowed only for our own origins — never a
+/// wildcard — and every non-preflight request must present the per-launch
+/// session capability. GET/HEAD are read-only; mutations are POST-only.
+fn serve_report(listener: TcpListener, root: PathBuf, node: PathBuf, state: Arc<ApiState>) {
     thread::spawn(move || {
-        let listener = match TcpListener::bind(("127.0.0.1", REPORT_PORT)) {
-            Ok(listener) => listener,
-            Err(err) => {
-                eprintln!("⚠️  Could not start the report server on port {REPORT_PORT}: {err}");
-                return;
-            }
-        };
         eprintln!("🩺 LinVisor report server: http://127.0.0.1:{REPORT_PORT}/report");
         let report_cache: Cache = Arc::new(Mutex::new(None));
         let checks_cache: Cache = Arc::new(Mutex::new(None));
@@ -275,7 +386,8 @@ fn serve_report(root: PathBuf, node: PathBuf) {
             let node = node.clone();
             let rc = report_cache.clone();
             let cc = checks_cache.clone();
-            thread::spawn(move || handle_client(stream, &root, &node, &rc, &cc));
+            let capability = state.capability().to_string();
+            thread::spawn(move || handle_client(stream, &root, &node, &rc, &cc, &capability));
         }
     });
 }
@@ -364,16 +476,403 @@ fn origin_allowed(origin: &str) -> bool {
 /// headers comes exactly once, after Connection — never in the middle
 /// (a stray CRLF once leaked Content-Length/Connection into the body and
 /// broke every JSON parse in the dashboard).
-fn response_head(status: &str, cors: &str, body_len: usize) -> String {
+fn response_head_with_type(
+    status: &str,
+    content_type: &str,
+    cors: &str,
+    body_len: usize,
+) -> String {
     format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n{cors}Content-Length: {body_len}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\n{cors}Content-Length: {body_len}\r\nConnection: close\r\n\r\n"
     )
 }
 
-fn handle_client(
+#[cfg(test)]
+fn response_head(status: &str, cors: &str, body_len: usize) -> String {
+    response_head_with_type(status, "application/json", cors, body_len)
+}
+
+struct HttpRequest {
+    method: String,
+    route: String,
+    query: String,
+    head: String,
+    body: String,
+}
+
+impl HttpRequest {
+    fn header(&self, name: &str) -> Option<String> {
+        request_header(&self.head, name)
+    }
+}
+
+fn build_http_request(method: String, path: &str, body: String, head: String) -> HttpRequest {
+    let (route, query) = match path.split_once('?') {
+        Some((r, q)) => (r.to_string(), q.to_string()),
+        None => (path.to_string(), String::new()),
+    };
+    HttpRequest {
+        method,
+        route,
+        query,
+        head,
+        body,
+    }
+}
+
+struct HttpResponse {
+    status: &'static str,
+    body: Vec<u8>,
+    cors: String,
+    content_type: &'static str,
+}
+
+impl HttpResponse {
+    fn json(status: &'static str, value: serde_json::Value, cors: &str) -> Self {
+        Self {
+            status,
+            body: serde_json::to_vec(&value).unwrap_or_default(),
+            cors: cors.to_string(),
+            content_type: "application/json",
+        }
+    }
+
+    fn text(status: &'static str, message: &str, cors: &str) -> Self {
+        Self {
+            status,
+            body: message.as_bytes().to_vec(),
+            cors: cors.to_string(),
+            content_type: "text/plain; charset=utf-8",
+        }
+    }
+}
+
+trait ApiBackend: Sync {
+    fn report_uncached(&self, save: bool) -> Result<Vec<u8>, String>;
+    fn checks_uncached(&self) -> Result<Vec<u8>, String>;
+    fn history(&self) -> (&'static str, Vec<u8>);
+    fn ignore_list(&self) -> (&'static str, Vec<u8>);
+    fn history_clear(&self) -> (&'static str, Vec<u8>);
+    fn thresholds(&self) -> (&'static str, Vec<u8>);
+    fn thresholds_set(&self, body: &str) -> (&'static str, Vec<u8>);
+    fn ignore_add(&self, pattern: &str) -> (&'static str, Vec<u8>);
+}
+
+struct CliBackend<'a> {
+    root: &'a PathBuf,
+    node: &'a PathBuf,
+}
+
+fn cli_json(root: &PathBuf, node: &PathBuf, args: &[&str]) -> (&'static str, Vec<u8>) {
+    let (code, stdout, stderr) = run_cli(root, node, args);
+    match code {
+        0 => ("200 OK", stdout.into_bytes()),
+        1 => ("400 Bad Request", stdout.into_bytes()),
+        _ => (
+            "500 Internal Server Error",
+            serde_json::to_vec(&serde_json::json!({ "error": stderr })).unwrap_or_default(),
+        ),
+    }
+}
+
+impl ApiBackend for CliBackend<'_> {
+    fn report_uncached(&self, save: bool) -> Result<Vec<u8>, String> {
+        collect_report(self.root, self.node, save)
+    }
+
+    fn checks_uncached(&self) -> Result<Vec<u8>, String> {
+        collect_checks(self.root, self.node)
+    }
+
+    fn history(&self) -> (&'static str, Vec<u8>) {
+        cli_json(self.root, self.node, &["bin/linvisor.js", "--history-json"])
+    }
+
+    fn ignore_list(&self) -> (&'static str, Vec<u8>) {
+        cli_json(
+            self.root,
+            self.node,
+            &["bin/linvisor.js", "--ignore-list-json"],
+        )
+    }
+
+    fn history_clear(&self) -> (&'static str, Vec<u8>) {
+        let (code, _out, _err) = run_cli(
+            self.root,
+            self.node,
+            &["bin/linvisor.js", "--history-clear"],
+        );
+        if code == 0 {
+            (
+                "200 OK",
+                serde_json::to_vec(&serde_json::json!({ "ok": true })).unwrap_or_default(),
+            )
+        } else {
+            (
+                "500 Internal Server Error",
+                serde_json::to_vec(&serde_json::json!({ "ok": false })).unwrap_or_default(),
+            )
+        }
+    }
+
+    fn thresholds(&self) -> (&'static str, Vec<u8>) {
+        cli_json(
+            self.root,
+            self.node,
+            &["bin/linvisor.js", "--thresholds-json"],
+        )
+    }
+
+    fn thresholds_set(&self, body: &str) -> (&'static str, Vec<u8>) {
+        cli_json(
+            self.root,
+            self.node,
+            &["bin/linvisor.js", "--thresholds-set", body],
+        )
+    }
+
+    fn ignore_add(&self, pattern: &str) -> (&'static str, Vec<u8>) {
+        cli_json(
+            self.root,
+            self.node,
+            &["bin/linvisor.js", "--ignore-add", pattern],
+        )
+    }
+}
+
+fn route_is(route: &str, path: &str) -> bool {
+    route == path || route.strip_prefix(path).is_some_and(|rest| rest == "/")
+}
+
+fn query_has_key(query: &str, name: &str) -> bool {
+    query.split('&').any(|kv| {
+        let key = kv.split_once('=').map(|(k, _)| k).unwrap_or(kv);
+        key == name
+    })
+}
+
+fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|kv| {
+        let (key, value) = kv.split_once('=')?;
+        (key == name).then_some(value)
+    })
+}
+
+fn parse_save_flag(body: &str, query: &str) -> Result<bool, ()> {
+    let query_save = query_value(query, "save") == Some("1");
+    if body.trim().is_empty() {
+        return Ok(query_save);
+    }
+    let parsed: serde_json::Value = serde_json::from_str(body).map_err(|_| ())?;
+    Ok(parsed
+        .get("save")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+        || query_save)
+}
+
+fn from_backend((status, body): (&'static str, Vec<u8>), cors: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        body,
+        cors: cors.to_string(),
+        content_type: "application/json",
+    }
+}
+
+/// Pure request policy: Host/Origin/CORS checks, per-launch capability auth,
+/// read-only GET/HEAD semantics and route dispatch. No socket I/O here, so
+/// unit tests exercise every route against a synthetic backend.
+fn handle_api_request(
+    req: &HttpRequest,
+    capability: &str,
+    backend: &dyn ApiBackend,
+    report_cache: &Cache,
+    checks_cache: &Cache,
+) -> HttpResponse {
+    // Guard 1 — anti DNS-rebinding: only requests addressed at loopback are
+    // answered, whatever socket they arrive on (same rule as src/web.js).
+    if !req
+        .header("host")
+        .map(|h| is_loopback_host(&h))
+        .unwrap_or(false)
+    {
+        return HttpResponse::text(
+            "403 Forbidden",
+            "Forbidden — the report API answers to loopback Host headers only",
+            "",
+        );
+    }
+
+    // Guard 2 — CSRF: browsers always send Origin on cross-site writes; a
+    // POST/OPTIONS naming any other site is refused. No Origin means a
+    // non-browser client, still subject to capability auth below.
+    let origin = req.header("origin");
+    let origin_allowed = origin.as_deref().map(origin_allowed).unwrap_or(false);
+    if !matches!(req.method.as_str(), "GET" | "HEAD") && origin.is_some() && !origin_allowed {
+        return HttpResponse::text(
+            "403 Forbidden",
+            "Forbidden — cross-origin requests are not accepted",
+            "",
+        );
+    }
+
+    // CORS, dynamically scoped: echo the Origin back only when it is one of
+    // ours (the webview's tauri://localhost or loopback). Never "*": a public
+    // website must not be able to read the report from the victim's browser.
+    let cors = match (&origin, origin_allowed) {
+        (Some(o), true) => format!(
+            "Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-LinVisor-Capability\r\nVary: Origin\r\n"
+        ),
+        _ => String::new(),
+    };
+
+    // Preflight never carries the capability header and must never reach a
+    // collection or mutation path.
+    if req.method == "OPTIONS" {
+        return HttpResponse {
+            status: "204 No Content",
+            body: Vec::new(),
+            cors,
+            content_type: "application/json",
+        };
+    }
+
+    // Guard 3 — per-launch bearer capability for every data/action route.
+    if !capability_matches(req.header(CAPABILITY_HEADER).as_deref(), capability) {
+        return HttpResponse::json(
+            "401 Unauthorized",
+            serde_json::json!({ "error": "Unauthorized — missing or invalid session capability" }),
+            &cors,
+        );
+    }
+
+    // HEAD is rejected before dispatch: it can never mutate or start a scan.
+    if req.method == "HEAD" {
+        return HttpResponse::json(
+            "405 Method Not Allowed",
+            serde_json::json!({ "error": "Method Not Allowed — use GET for reads or POST for actions" }),
+            &cors,
+        );
+    }
+
+    let route = req.route.as_str();
+    match req.method.as_str() {
+        "GET" if route_is(route, "/report") => {
+            // GET /report is strictly read-only. Re-run/save controls live on
+            // POST and never on a query string attached to GET.
+            if query_has_key(&req.query, "save") || query_has_key(&req.query, "refresh") {
+                return HttpResponse::json(
+                    "400 Bad Request",
+                    serde_json::json!({ "error": "GET /report is read-only; re-run or save via POST /report" }),
+                    &cors,
+                );
+            }
+            match cached_collect(report_cache, REPORT_TTL, false, || {
+                backend.report_uncached(false)
+            }) {
+                Ok(bytes) => HttpResponse {
+                    status: "200 OK",
+                    body: bytes,
+                    cors,
+                    content_type: "application/json",
+                },
+                Err(msg) => HttpResponse::json(
+                    "500 Internal Server Error",
+                    serde_json::json!({ "error": msg }),
+                    &cors,
+                ),
+            }
+        }
+        "POST" if route_is(route, "/report") => {
+            let save = match parse_save_flag(&req.body, &req.query) {
+                Ok(save) => save,
+                Err(()) => {
+                    return HttpResponse::json(
+                        "400 Bad Request",
+                        serde_json::json!({ "ok": false, "error": "invalid JSON" }),
+                        &cors,
+                    )
+                }
+            };
+            // Explicit re-run bypasses and refreshes the poll cache.
+            match cached_collect(report_cache, REPORT_TTL, true, || {
+                backend.report_uncached(save)
+            }) {
+                Ok(bytes) => HttpResponse {
+                    status: "200 OK",
+                    body: bytes,
+                    cors,
+                    content_type: "application/json",
+                },
+                Err(msg) => HttpResponse::json(
+                    "500 Internal Server Error",
+                    serde_json::json!({ "error": msg }),
+                    &cors,
+                ),
+            }
+        }
+        "GET" if route_is(route, "/checks") => {
+            match cached_collect(checks_cache, CHECKS_TTL, false, || {
+                backend.checks_uncached()
+            }) {
+                Ok(bytes) => HttpResponse {
+                    status: "200 OK",
+                    body: bytes,
+                    cors,
+                    content_type: "application/json",
+                },
+                Err(msg) => HttpResponse::json(
+                    "500 Internal Server Error",
+                    serde_json::json!({ "error": msg }),
+                    &cors,
+                ),
+            }
+        }
+        "GET" if route_is(route, "/history") => from_backend(backend.history(), &cors),
+        "GET" if route_is(route, "/api/ignore") => from_backend(backend.ignore_list(), &cors),
+        "POST" if route_is(route, "/api/history/clear") => {
+            from_backend(backend.history_clear(), &cors)
+        }
+        "GET" if route_is(route, "/thresholds") => from_backend(backend.thresholds(), &cors),
+        "POST" if route_is(route, "/thresholds") => {
+            from_backend(backend.thresholds_set(&req.body), &cors)
+        }
+        "POST" if route_is(route, "/api/ignore") => {
+            let pattern = serde_json::from_str::<serde_json::Value>(&req.body)
+                .ok()
+                .and_then(|v| v.get("pattern").and_then(|p| p.as_str()).map(String::from));
+            match pattern {
+                Some(p) if !p.is_empty() => {
+                    let (status, bytes) = backend.ignore_add(&p);
+                    if status == "200 OK" {
+                        HttpResponse::json("200 OK", serde_json::json!({ "ok": true }), &cors)
+                    } else {
+                        HttpResponse {
+                            status,
+                            body: bytes,
+                            cors,
+                            content_type: "application/json",
+                        }
+                    }
+                }
+                _ => {
+                    HttpResponse::json("400 Bad Request", serde_json::json!({ "ok": false }), &cors)
+                }
+            }
+        }
+        _ => HttpResponse::json(
+            "404 Not Found",
+            serde_json::json!({ "error": "Not found" }),
+            &cors,
+        ),
+    }
+}
+
+fn serve_stream(
     mut stream: TcpStream,
-    root: &PathBuf,
-    node: &PathBuf,
+    capability: &str,
+    backend: &dyn ApiBackend,
     report_cache: &Cache,
     checks_cache: &Cache,
 ) {
@@ -386,12 +885,14 @@ fn handle_client(
     let mut buf = [0u8; 4096];
     let head_end = loop {
         if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            let need = pos + 4 + content_length(&data[..pos]);
+            let need = pos
+                .saturating_add(4)
+                .saturating_add(content_length(&data[..pos]));
             if data.len() >= need {
                 break Some(pos);
             }
         }
-        if data.len() > 256 * 1024 {
+        if data.len() > MAX_REQUEST_BYTES {
             break None;
         }
         let n = stream.read(&mut buf).unwrap_or(0);
@@ -407,171 +908,80 @@ fn handle_client(
             let mut parts = head.lines().next().unwrap_or("").split_whitespace();
             let method = parts.next().unwrap_or("").to_string();
             let path = parts.next().unwrap_or("").to_string();
-            let cl = content_length(&data[..pos]).min(256 * 1024);
+            let cl = content_length(&data[..pos]).min(MAX_REQUEST_BYTES);
             let end = (pos + 4 + cl).min(data.len());
             let body = String::from_utf8_lossy(&data[pos + 4..end]).to_string();
             (method, path, body, head)
         }
         None => (String::new(), String::new(), String::new(), String::new()),
     };
-
-    // Guard 1 — anti DNS-rebinding: only requests addressed at loopback are
-    // answered, whatever socket they arrive on (same rule as src/web.js).
-    // Guard 2 — CSRF: browsers always send Origin on cross-site writes; a
-    // POST/OPTIONS naming any other site is forged against the config-writing
-    // endpoints (/thresholds, /api/ignore) and is refused outright. No Origin
-    // header means a non-browser client — allowed.
-    let origin = request_header(&head, "origin");
-    let origin_allowed = origin.as_deref().map(origin_allowed).unwrap_or(false);
-    if !request_header(&head, "host")
-        .map(|h| is_loopback_host(&h))
-        .unwrap_or(false)
-    {
-        respond_text(
-            &mut stream,
-            "403 Forbidden",
-            "Forbidden — the report API answers to loopback Host headers only",
+    let req = build_http_request(method, &path, body, head);
+    let response = handle_api_request(&req, capability, backend, report_cache, checks_cache);
+    let is_head = req.method == "HEAD";
+    let HttpResponse {
+        status,
+        body,
+        cors,
+        content_type,
+    } = response;
+    if is_head {
+        let _ = write!(
+            stream,
+            "{}",
+            response_head_with_type(status, content_type, &cors, 0)
         );
         return;
     }
-    if method != "GET" && method != "HEAD" && origin.is_some() && !origin_allowed {
-        respond_text(
-            &mut stream,
-            "403 Forbidden",
-            "Forbidden — cross-origin requests are not accepted",
-        );
-        return;
-    }
-
-    // CORS, dynamically scoped: echo the Origin back only when it is one of
-    // ours (the webview's tauri://localhost or loopback). Never "*": a public
-    // website must not be able to read the report from the victim's browser.
-    let cors = match (&origin, origin_allowed) {
-        (Some(o), true) => format!("Access-Control-Allow-Origin: {o}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n"),
-        _ => String::new(),
-    };
-
-    // Shells out to the CLI; exit 0 → 200 with stdout, exit 1 → 400 with
-    // stdout (the CLI prints {ok:false,...}), anything else → 500.
-    let cli_json = |args: &[&str]| -> (&'static str, Vec<u8>) {
-        let (code, stdout, stderr) = run_cli(root, node, args);
-        match code {
-            0 => ("200 OK", stdout.into_bytes()),
-            1 => ("400 Bad Request", stdout.into_bytes()),
-            _ => (
-                "500 Internal Server Error",
-                serde_json::to_vec(&serde_json::json!({ "error": stderr })).unwrap_or_default(),
-            ),
-        }
-    };
-
-    // Split the query string off the route so ?refresh=1 can bypass the cache.
-    let (route, query) = match path.split_once('?') {
-        Some((r, q)) => (r, q),
-        None => (path.as_str(), ""),
-    };
-    let refresh = query.split('&').any(|kv| kv == "refresh=1");
-    // save=1 comes from an explicit Re-run: it records history and must never
-    // be served from (or masked by) the poll cache.
-    let save = query.split('&').any(|kv| kv == "save=1");
-
-    let (status, body) = match (method.as_str(), route) {
-        ("OPTIONS", _) => ("204 No Content", Vec::new()),
-        ("GET", "/report") | ("GET", "/report/") => {
-            match cached_collect(report_cache, REPORT_TTL, refresh || save, || {
-                collect_report(root, node, save)
-            }) {
-                Ok(bytes) => ("200 OK", bytes),
-                Err(msg) => (
-                    "500 Internal Server Error",
-                    serde_json::to_vec(&serde_json::json!({ "error": msg })).unwrap_or_default(),
-                ),
-            }
-        }
-        ("GET", "/checks") | ("GET", "/checks/") => {
-            match cached_collect(checks_cache, CHECKS_TTL, false, || {
-                collect_checks(root, node)
-            }) {
-                Ok(bytes) => ("200 OK", bytes),
-                Err(msg) => (
-                    "500 Internal Server Error",
-                    serde_json::to_vec(&serde_json::json!({ "error": msg })).unwrap_or_default(),
-                ),
-            }
-        }
-        ("GET", "/history") | ("GET", "/history/") => {
-            cli_json(&["bin/linvisor.js", "--history-json"])
-        }
-        ("GET", "/api/ignore") | ("GET", "/api/ignore/") => {
-            cli_json(&["bin/linvisor.js", "--ignore-list-json"])
-        }
-        ("POST", "/api/history/clear") | ("POST", "/api/history/clear/") => {
-            let (code, _out, _err) = run_cli(root, node, &["bin/linvisor.js", "--history-clear"]);
-            if code == 0 {
-                (
-                    "200 OK",
-                    serde_json::to_vec(&serde_json::json!({ "ok": true })).unwrap_or_default(),
-                )
-            } else {
-                (
-                    "500 Internal Server Error",
-                    serde_json::to_vec(&serde_json::json!({ "ok": false })).unwrap_or_default(),
-                )
-            }
-        }
-        ("GET", "/thresholds") | ("GET", "/thresholds/") => {
-            cli_json(&["bin/linvisor.js", "--thresholds-json"])
-        }
-        ("POST", "/thresholds") | ("POST", "/thresholds/") => {
-            cli_json(&["bin/linvisor.js", "--thresholds-set", &body])
-        }
-        ("POST", "/api/ignore") | ("POST", "/api/ignore/") => {
-            let pattern = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| v.get("pattern").and_then(|p| p.as_str()).map(String::from));
-            match pattern {
-                Some(p) if !p.is_empty() => {
-                    let (status, bytes) = cli_json(&["bin/linvisor.js", "--ignore-add", &p]);
-                    if status == "200 OK" {
-                        (
-                            "200 OK",
-                            serde_json::to_vec(&serde_json::json!({ "ok": true }))
-                                .unwrap_or_default(),
-                        )
-                    } else {
-                        (status, bytes)
-                    }
-                }
-                _ => (
-                    "400 Bad Request",
-                    serde_json::to_vec(&serde_json::json!({ "ok": false })).unwrap_or_default(),
-                ),
-            }
-        }
-        _ => (
-            "404 Not Found",
-            serde_json::to_vec(&serde_json::json!({ "error": "Not found" })).unwrap_or_default(),
-        ),
-    };
-
-    let _ = write!(stream, "{}", response_head(status, &cors, body.len()));
+    let _ = write!(
+        stream,
+        "{}",
+        response_head_with_type(status, content_type, &cors, body.len())
+    );
     let _ = stream.write_all(&body);
 }
 
-/// Minimal plain-text response, used by the request guards.
-fn respond_text(stream: &mut TcpStream, status: &str, message: &str) {
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}",
-        message.len()
-    );
+fn handle_client(
+    stream: TcpStream,
+    root: &PathBuf,
+    node: &PathBuf,
+    report_cache: &Cache,
+    checks_cache: &Cache,
+    capability: &str,
+) {
+    let backend = CliBackend { root, node };
+    serve_stream(stream, capability, &backend, report_cache, checks_cache);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     disable_webkit_dmabuf();
     software_gl_fallback();
+    let capability = match generate_capability() {
+        Ok(capability) => capability,
+        Err(err) => {
+            eprintln!(
+                "⚠️  linvisor: could not initialize a secure local session capability ({err}) — refusing to start"
+            );
+            std::process::exit(1);
+        }
+    };
+    let api_state = Arc::new(ApiState::with_capability(capability));
+    let state_for_pages = api_state.clone();
+    let state_for_setup = api_state.clone();
     tauri::Builder::default()
+        // Deliver the per-launch capability out-of-band (no URL, no file, no
+        // localStorage) only to our own Tauri page, and only after the
+        // backend listener was bound successfully.
+        .on_page_load(move |webview, payload| {
+            let url = payload.url();
+            if payload.event() == PageLoadEvent::Finished
+                && is_app_origin(url.scheme(), url.host_str().unwrap_or(""))
+            {
+                if let Some(script) = injection_script(&state_for_pages) {
+                    let _ = webview.eval(script);
+                }
+            }
+        })
         // Must be the first registered plugin: the callback runs when a
         // second instance starts — instead of a second window (and a second
         // report server that would lose the fixed port), the existing one
@@ -592,10 +1002,32 @@ pub fn run() {
         // work on this stack.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             let root = repo_root(app.handle());
             let node = node_bin(app.handle());
-            serve_report(root.clone(), node.clone());
+            // Bind synchronously and fail closed before any capability is
+            // delivered: a pre-bound fixed port must never impersonate the
+            // real backend or receive the session token.
+            match bind_report_listener(REPORT_PORT) {
+                Ok(listener) => {
+                    state_for_setup.mark_ready();
+                    serve_report(listener, root.clone(), node.clone(), state_for_setup.clone());
+                }
+                Err(err) => {
+                    let message = format!(
+                        "LinVisor could not start its local report service on 127.0.0.1:{REPORT_PORT}: {err}. Close the application using this port and restart LinVisor."
+                    );
+                    eprintln!("⚠️  {message}");
+                    state_for_setup.fail(message);
+                }
+            }
+            // If the page already finished loading before setup ran, inject
+            // the settled state now; the on_page_load hook covers later loads.
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(script) = injection_script(&state_for_setup) {
+                    let _ = window.eval(script);
+                }
+            }
             // Fail-soft on purpose: libappindicator loads dynamically and
             // PANICS when the system has no tray library at all. A missing
             // tray must never cost the user the app — log and continue.
@@ -993,5 +1425,557 @@ mod tests {
             2,
             "refresh must bypass a fresh cache entry"
         );
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    #[derive(Default)]
+    struct FixtureBackend {
+        report_calls: Mutex<Vec<bool>>,
+        checks_calls: AtomicUsize,
+        history_calls: AtomicUsize,
+        ignore_list_calls: AtomicUsize,
+        history_clear_calls: AtomicUsize,
+        thresholds_calls: AtomicUsize,
+        thresholds_set_calls: Mutex<Vec<String>>,
+        ignore_add_calls: Mutex<Vec<String>>,
+    }
+
+    impl FixtureBackend {
+        fn total_calls(&self) -> usize {
+            self.report_calls.lock().unwrap().len()
+                + self.checks_calls.load(AtomicOrdering::SeqCst)
+                + self.history_calls.load(AtomicOrdering::SeqCst)
+                + self.ignore_list_calls.load(AtomicOrdering::SeqCst)
+                + self.history_clear_calls.load(AtomicOrdering::SeqCst)
+                + self.thresholds_calls.load(AtomicOrdering::SeqCst)
+                + self.thresholds_set_calls.lock().unwrap().len()
+                + self.ignore_add_calls.lock().unwrap().len()
+        }
+    }
+
+    impl ApiBackend for FixtureBackend {
+        fn report_uncached(&self, save: bool) -> Result<Vec<u8>, String> {
+            self.report_calls.lock().unwrap().push(save);
+            Ok(serde_json::to_vec(&serde_json::json!({
+                "findings": [],
+                "saved": save
+            }))
+            .unwrap())
+        }
+
+        fn checks_uncached(&self) -> Result<Vec<u8>, String> {
+            self.checks_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok(serde_json::to_vec(&serde_json::json!({ "checks": [] })).unwrap())
+        }
+
+        fn history(&self) -> (&'static str, Vec<u8>) {
+            self.history_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            ("200 OK", b"{}".to_vec())
+        }
+
+        fn ignore_list(&self) -> (&'static str, Vec<u8>) {
+            self.ignore_list_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            ("200 OK", b"{}".to_vec())
+        }
+
+        fn history_clear(&self) -> (&'static str, Vec<u8>) {
+            self.history_clear_calls
+                .fetch_add(1, AtomicOrdering::SeqCst);
+            ("200 OK", b"{\"ok\":true}".to_vec())
+        }
+
+        fn thresholds(&self) -> (&'static str, Vec<u8>) {
+            self.thresholds_calls.fetch_add(1, AtomicOrdering::SeqCst);
+            ("200 OK", b"{}".to_vec())
+        }
+
+        fn thresholds_set(&self, body: &str) -> (&'static str, Vec<u8>) {
+            self.thresholds_set_calls
+                .lock()
+                .unwrap()
+                .push(body.to_string());
+            ("200 OK", b"{\"ok\":true}".to_vec())
+        }
+
+        fn ignore_add(&self, pattern: &str) -> (&'static str, Vec<u8>) {
+            self.ignore_add_calls
+                .lock()
+                .unwrap()
+                .push(pattern.to_string());
+            ("200 OK", b"{\"ok\":true}".to_vec())
+        }
+    }
+
+    fn test_request(
+        method: &str,
+        target: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> HttpRequest {
+        let mut head = format!("{method} {target} HTTP/1.1\r\n");
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+        build_http_request(method.to_string(), target, body.to_string(), head)
+    }
+
+    fn authed_request(method: &str, target: &str, capability: &str, body: &str) -> HttpRequest {
+        test_request(
+            method,
+            target,
+            &[
+                ("Host", "127.0.0.1:17321"),
+                ("X-LinVisor-Capability", capability),
+            ],
+            body,
+        )
+    }
+
+    fn fresh_caches() -> (Cache, Cache) {
+        (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)))
+    }
+
+    fn body_string(response: &HttpResponse) -> String {
+        String::from_utf8_lossy(&response.body).to_string()
+    }
+
+    #[test]
+    fn capability_generation_is_256_bit_hex_and_unique() {
+        let a = generate_capability().unwrap();
+        let b = generate_capability().unwrap();
+        assert_eq!(a.len(), CAPABILITY_BYTES * 2);
+        assert!(a
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_ne!(a, b, "each launch must generate fresh randomness");
+    }
+
+    #[test]
+    fn capability_comparison_requires_an_exact_constant_time_match() {
+        let cap = "ab".repeat(CAPABILITY_BYTES);
+        assert!(capability_matches(Some(&cap), &cap));
+        assert!(!capability_matches(None, &cap));
+        assert!(!capability_matches(Some(&"cd".repeat(32)), &cap));
+        assert!(!capability_matches(Some("ab"), &cap));
+        assert!(!capability_matches(Some(&format!("{cap}00")), &cap));
+        assert!(!capability_matches(Some(&cap), ""));
+        assert!(constant_time_eq(b"same", b"same"));
+        assert!(!constant_time_eq(b"same", b"samf"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+    }
+
+    #[test]
+    fn capability_injection_is_absent_before_ready_and_never_leaked_on_failure() {
+        let cap = "ab".repeat(CAPABILITY_BYTES);
+        let pending = ApiState::with_capability(cap.clone());
+        assert!(
+            injection_script(&pending).is_none(),
+            "nothing delivered before bind succeeds"
+        );
+
+        let ready = ApiState::with_capability(cap.clone());
+        ready.mark_ready();
+        let script = injection_script(&ready).unwrap();
+        assert!(script.contains("__LINVISOR_API_CAPABILITY__"));
+        assert!(script.contains(&cap));
+        assert!(!script.contains("__LINVISOR_API_ERROR__"));
+
+        let failed = ApiState::with_capability(cap.clone());
+        failed.fail("port 17321 already in use".to_string());
+        let error_script = injection_script(&failed).unwrap();
+        assert!(error_script.contains("__LINVISOR_API_ERROR__"));
+        assert!(
+            !error_script.contains(&cap),
+            "a failed backend must never deliver the session capability"
+        );
+        assert!(!failed.is_ready());
+    }
+
+    #[test]
+    fn app_url_guard_only_matches_the_tauri_dashboard_origins() {
+        assert!(is_app_origin("tauri", "localhost"));
+        assert!(is_app_origin("http", "tauri.localhost"));
+        assert!(is_app_origin("https", "tauri.localhost"));
+        assert!(!is_app_origin("https", "evil.example"));
+        assert!(!is_app_origin("http", "localhost"));
+        assert!(!is_app_origin("tauri", "tauri.localhost"));
+        assert!(!is_app_origin("tauri", ""));
+    }
+
+    #[test]
+    fn every_protected_route_rejects_missing_wrong_short_and_previous_capabilities() {
+        let cap = generate_capability().unwrap();
+        let previous = generate_capability().unwrap();
+        let wrong = "00".repeat(CAPABILITY_BYTES);
+        let routes: [(&str, &str, &str); 9] = [
+            ("GET", "/report", ""),
+            ("GET", "/checks", ""),
+            ("GET", "/history", ""),
+            ("GET", "/api/ignore", ""),
+            ("GET", "/thresholds", ""),
+            ("POST", "/api/history/clear", ""),
+            ("POST", "/api/ignore", r#"{"pattern":"Noisy"}"#),
+            ("POST", "/thresholds", "{}"),
+            ("POST", "/report", r#"{"save":true}"#),
+        ];
+        let candidates: [Option<&str>; 4] = [
+            None,
+            Some(wrong.as_str()),
+            Some("short"),
+            Some(previous.as_str()),
+        ];
+        for (method, target, body) in routes {
+            for candidate in candidates {
+                let backend = FixtureBackend::default();
+                let (rc, cc) = fresh_caches();
+                let headers: Vec<(&str, &str)> = match candidate {
+                    Some(value) => vec![
+                        ("Host", "127.0.0.1:17321"),
+                        ("X-LinVisor-Capability", value),
+                    ],
+                    None => vec![("Host", "127.0.0.1:17321")],
+                };
+                let req = test_request(method, target, &headers, body);
+                let response = handle_api_request(&req, &cap, &backend, &rc, &cc);
+                assert_eq!(
+                    response.status, "401 Unauthorized",
+                    "{method} {target} with {candidate:?} must be unauthorized"
+                );
+                assert!(
+                    !body_string(&response).contains(&cap),
+                    "error response must never echo the valid capability"
+                );
+                assert_eq!(
+                    backend.total_calls(),
+                    0,
+                    "{method} {target}: unauthorized request reached backend work"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn head_and_get_mutation_query_are_rejected_without_collection() {
+        let cap = generate_capability().unwrap();
+        let backend = FixtureBackend::default();
+        let (rc, cc) = fresh_caches();
+
+        for target in [
+            "/report?save=1",
+            "/report?refresh=1",
+            "/report?save=1&refresh=1",
+        ] {
+            let response = handle_api_request(
+                &authed_request("GET", target, &cap, ""),
+                &cap,
+                &backend,
+                &rc,
+                &cc,
+            );
+            assert_eq!(response.status, "400 Bad Request", "GET {target}");
+            assert_eq!(backend.total_calls(), 0, "GET {target} must not collect");
+        }
+        for target in ["/report", "/api/ignore", "/api/history/clear"] {
+            let response = handle_api_request(
+                &authed_request("HEAD", target, &cap, ""),
+                &cap,
+                &backend,
+                &rc,
+                &cc,
+            );
+            assert_eq!(response.status, "405 Method Not Allowed", "HEAD {target}");
+            assert_eq!(
+                backend.total_calls(),
+                0,
+                "HEAD {target} must not have side effects"
+            );
+        }
+    }
+
+    #[test]
+    fn authorized_post_rerun_and_save_are_the_only_report_mutations() {
+        let cap = generate_capability().unwrap();
+        let backend = FixtureBackend::default();
+        let (rc, cc) = fresh_caches();
+
+        // GET serves a read-only cached report.
+        let first = handle_api_request(
+            &authed_request("GET", "/report", &cap, ""),
+            &cap,
+            &backend,
+            &rc,
+            &cc,
+        );
+        assert_eq!(first.status, "200 OK");
+        let second = handle_api_request(
+            &authed_request("GET", "/report", &cap, ""),
+            &cap,
+            &backend,
+            &rc,
+            &cc,
+        );
+        assert_eq!(second.status, "200 OK");
+        assert_eq!(
+            *backend.report_calls.lock().unwrap(),
+            vec![false],
+            "plain GETs share the cache and never save"
+        );
+
+        // Pages/scripts submitting mutation flags on GET do not get through.
+        let rejected = handle_api_request(
+            &authed_request("GET", "/report?save=1", &cap, ""),
+            &cap,
+            &backend,
+            &rc,
+            &cc,
+        );
+        assert_eq!(rejected.status, "400 Bad Request");
+        assert_eq!(*backend.report_calls.lock().unwrap(), vec![false]);
+
+        // Authorized POST re-run records history and refreshes the cache.
+        let saved = handle_api_request(
+            &authed_request("POST", "/report", &cap, r#"{"save":true}"#),
+            &cap,
+            &backend,
+            &rc,
+            &cc,
+        );
+        assert_eq!(saved.status, "200 OK");
+        assert!(body_string(&saved).contains("\"saved\":true"));
+        assert_eq!(*backend.report_calls.lock().unwrap(), vec![false, true]);
+
+        // Legacy query flag on POST is still explicit POST, and JSON false
+        // re-runs without saving.
+        let saved_query = handle_api_request(
+            &authed_request("POST", "/report?save=1", &cap, ""),
+            &cap,
+            &backend,
+            &rc,
+            &cc,
+        );
+        assert_eq!(saved_query.status, "200 OK");
+        let unsaved = handle_api_request(
+            &authed_request("POST", "/report", &cap, r#"{"save":false}"#),
+            &cap,
+            &backend,
+            &rc,
+            &cc,
+        );
+        assert_eq!(unsaved.status, "200 OK");
+        assert_eq!(
+            *backend.report_calls.lock().unwrap(),
+            vec![false, true, true, false]
+        );
+
+        let bad_json = handle_api_request(
+            &authed_request("POST", "/report", &cap, "{"),
+            &cap,
+            &backend,
+            &rc,
+            &cc,
+        );
+        assert_eq!(bad_json.status, "400 Bad Request");
+        assert_eq!(backend.report_calls.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn authorized_reads_and_config_mutations_reach_the_backend_once() {
+        let cap = generate_capability().unwrap();
+        let backend = FixtureBackend::default();
+        let (rc, cc) = fresh_caches();
+
+        let get = |target: &str| {
+            handle_api_request(
+                &authed_request("GET", target, &cap, ""),
+                &cap,
+                &backend,
+                &rc,
+                &cc,
+            )
+        };
+        let post = |target: &str, body: &str| {
+            handle_api_request(
+                &authed_request("POST", target, &cap, body),
+                &cap,
+                &backend,
+                &rc,
+                &cc,
+            )
+        };
+
+        assert_eq!(get("/checks").status, "200 OK");
+        assert_eq!(get("/history").status, "200 OK");
+        assert_eq!(get("/api/ignore").status, "200 OK");
+        assert_eq!(get("/thresholds").status, "200 OK");
+        assert_eq!(post("/api/history/clear", "").status, "200 OK");
+        assert_eq!(
+            post("/thresholds", r#"{"thresholds":{"diskFullPct":80}}"#).status,
+            "200 OK"
+        );
+        assert_eq!(
+            post("/api/ignore", r#"{"pattern":"Noisy"}"#).status,
+            "200 OK"
+        );
+        let missing = post("/api/ignore", "{}");
+        assert_eq!(missing.status, "400 Bad Request");
+
+        assert_eq!(backend.checks_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(backend.history_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(backend.ignore_list_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(backend.thresholds_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(backend.history_clear_calls.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(backend.thresholds_set_calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            backend.ignore_add_calls.lock().unwrap().as_slice(),
+            ["Noisy".to_string()]
+        );
+    }
+
+    #[test]
+    fn host_origin_and_cors_guards_are_preserved_with_capability_auth() {
+        let cap = generate_capability().unwrap();
+        let backend = FixtureBackend::default();
+        let (rc, cc) = fresh_caches();
+
+        // Valid token cannot bypass the loopback Host guard.
+        let bad_host = test_request(
+            "GET",
+            "/report",
+            &[("Host", "evil.example"), ("X-LinVisor-Capability", &cap)],
+            "",
+        );
+        let response = handle_api_request(&bad_host, &cap, &backend, &rc, &cc);
+        assert_eq!(response.status, "403 Forbidden");
+        assert!(response.cors.is_empty());
+        assert_eq!(backend.total_calls(), 0);
+
+        // Valid token cannot bypass the write Origin guard.
+        let bad_origin = test_request(
+            "POST",
+            "/thresholds",
+            &[
+                ("Host", "127.0.0.1:17321"),
+                ("Origin", "https://evil.example"),
+                ("X-LinVisor-Capability", &cap),
+            ],
+            "{}",
+        );
+        let response = handle_api_request(&bad_origin, &cap, &backend, &rc, &cc);
+        assert_eq!(response.status, "403 Forbidden");
+        assert!(response.cors.is_empty());
+        assert_eq!(backend.total_calls(), 0);
+
+        // Tauri origin is allowed and gets the capability header in CORS.
+        let good_origin = test_request(
+            "POST",
+            "/thresholds",
+            &[
+                ("Host", "127.0.0.1:17321"),
+                ("Origin", "tauri://localhost"),
+                ("X-LinVisor-Capability", &cap),
+            ],
+            "{}",
+        );
+        let response = handle_api_request(&good_origin, &cap, &backend, &rc, &cc);
+        assert_eq!(response.status, "200 OK");
+        assert!(response
+            .cors
+            .contains("Access-Control-Allow-Origin: tauri://localhost"));
+        assert!(response.cors.contains("X-LinVisor-Capability"));
+        assert_eq!(backend.thresholds_set_calls.lock().unwrap().len(), 1);
+
+        // Preflight needs no capability, still checks Host/Origin, and allows
+        // the custom capability header for our own origin.
+        let preflight = test_request(
+            "OPTIONS",
+            "/report",
+            &[("Host", "127.0.0.1:17321"), ("Origin", "tauri://localhost")],
+            "",
+        );
+        let response = handle_api_request(&preflight, &cap, &backend, &rc, &cc);
+        assert_eq!(response.status, "204 No Content");
+        assert!(response
+            .cors
+            .contains("Access-Control-Allow-Origin: tauri://localhost"));
+        assert!(response.cors.contains("X-LinVisor-Capability"));
+        assert_eq!(backend.total_calls(), 1);
+
+        let bad_preflight = test_request(
+            "OPTIONS",
+            "/report",
+            &[
+                ("Host", "127.0.0.1:17321"),
+                ("Origin", "https://evil.example"),
+            ],
+            "",
+        );
+        assert_eq!(
+            handle_api_request(&bad_preflight, &cap, &backend, &rc, &cc).status,
+            "403 Forbidden"
+        );
+    }
+
+    #[test]
+    fn port_collision_fails_closed_when_binding_the_fixed_listener() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        assert!(
+            bind_report_listener(port).is_err(),
+            "binding a port already owned by another process must fail, never share/impersonate"
+        );
+    }
+
+    #[test]
+    fn loopback_roundtrip_rejects_unauthorized_and_accepts_session_capability() {
+        use std::io::{Read as _, Write as _};
+        let cap = generate_capability().unwrap();
+        let backend = Arc::new(FixtureBackend::default());
+        let (rc, cc) = fresh_caches();
+        let listener = bind_report_listener(0).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cap_for_thread = cap.clone();
+        let backend_for_thread = backend.clone();
+        let rc_for_thread = rc.clone();
+        let cc_for_thread = cc.clone();
+        let server = thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let stream = stream.unwrap();
+                serve_stream(
+                    stream,
+                    &cap_for_thread,
+                    backend_for_thread.as_ref(),
+                    &rc_for_thread,
+                    &cc_for_thread,
+                );
+            }
+        });
+
+        let raw = |request: String| -> String {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
+
+        let unauthorized =
+            raw("GET /report HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".to_string());
+        assert!(
+            unauthorized.starts_with("HTTP/1.1 401 Unauthorized"),
+            "{unauthorized}"
+        );
+        assert!(!unauthorized.contains(&cap));
+        assert_eq!(backend.total_calls(), 0);
+
+        let authorized = raw(format!(
+            "GET /report HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LinVisor-Capability: {cap}\r\nConnection: close\r\n\r\n"
+        ));
+        assert!(authorized.starts_with("HTTP/1.1 200 OK"), "{authorized}");
+        assert!(!authorized.contains(&cap));
+        assert_eq!(*backend.report_calls.lock().unwrap(), vec![false]);
+
+        server.join().unwrap();
     }
 }

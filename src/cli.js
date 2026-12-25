@@ -889,6 +889,13 @@ export async function main(argv) {
     console.error(`linvisor: --severity must be one of: high, medium, info (got "${args.severity}")`);
     return 2;
   }
+  // --web prints a terminal-only pairing code. Non-interactive runs (pipes,
+  // cron, redirected stdout) must fail closed rather than starting an
+  // unpaired or code-leaking server.
+  if (args.web && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+    console.error("linvisor: --web needs an interactive terminal so it can show the pairing code securely. Run it directly in a terminal, or use --json / the desktop app.");
+    return 2;
+  }
 
   // Plugins are user-provided checks from ~/.config/linvisor/checks/ (or
   // $LINVISOR_PLUGINS). A broken or colliding plugin is skipped with a

@@ -126,10 +126,10 @@ async function load({ saveHistory = false } = {}) {
     // Category grouping needs the check→category map; fetch it once before
     // the first render. Never fatal — grouping falls back to "Other".
     await loadCategoryMap();
-    // Explicit load (first paint / Re-run) asks for a fresh scan; only an
-    // explicit Re-run records the run in history — background polling never
-    // does (it would churn the trend).
-    const first = await fetchReport({ refresh: true, save: saveHistory });
+    // First paint reads the current report (the server runs an initial
+    // read-only scan when its cache is empty). An explicit Re-run is an
+    // authorized POST that records history; background polling never does.
+    const first = await fetchReport({ save: saveHistory });
     render(first);
     if (saveHistory) showToast("\u2713 Run recorded in history");
     // Opt-in only: setUpdateVersion always runs, the network call does not
@@ -257,13 +257,12 @@ document.addEventListener("click", async (e) => {
 let lastUndo = null;
 async function ignoreFinding(title, btn) {
   const payload = JSON.stringify({ pattern: title });
-  const tryPost = async (url) => {
-    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload });
-    return res.ok;
-  };
+  const url = isDesktop() ? "http://127.0.0.1:17321/api/ignore" : "/api/ignore";
   let ok = false;
-  try { ok = await tryPost("http://127.0.0.1:17321/api/ignore"); } catch { ok = false; }
-  if (!ok) { try { ok = await tryPost("/api/ignore"); } catch { ok = false; } }
+  try {
+    const res = await apiFetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload });
+    ok = res.ok;
+  } catch { ok = false; }
   btn.disabled = true;
   btn.textContent = ok ? "\u2713 Ignored" : "\u2717 Could not save";
   if (ok && lastData) {

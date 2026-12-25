@@ -10,7 +10,7 @@ async function fetchSchedule() {
   if (STATIC_DATA) return null;
   if (typeof isDesktop === "function" && isDesktop()) return null;
   try {
-    const res = await fetch("/api/schedule", { cache: "no-store" });
+    const res = await apiFetch("/api/schedule");
     if (!res.ok) return null;
     return (await res.json()).schedule || null;
   } catch {

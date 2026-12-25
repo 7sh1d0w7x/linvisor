@@ -82,10 +82,14 @@ npm pack --dry-run | grep src-gui/index.html
 node bin/linvisor.js --self-test && node bin/linvisor.js --json | jq .checksRun
 
 # Real-browser dashboard smoke (not in PR CI — needs a cached Chromium +
-# playwright-core). Catches JS/console errors a vm test cannot:
-node bin/linvisor.js --web & sleep 5
-node scripts/check-dashboard.mjs http://127.0.0.1:43901/
-kill %1
+# playwright-core). Catches JS/console errors a vm test cannot. `--web` now
+# requires an interactive terminal and a terminal pairing code; a background
+# non-interactive launch fails closed. Run it directly in a terminal:
+#   node bin/linvisor.js --web
+# Open the printed 127.0.0.1 URL, enter the terminal pairing code when the
+# browser prompts, and verify the dashboard renders without console/page
+# errors. Automated browser helpers must answer the pairing prompt and send
+# the issued session capability on loopback API requests.
 
 
 git commit -am "chore: release 0.4.0"

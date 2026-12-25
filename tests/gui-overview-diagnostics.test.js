@@ -734,6 +734,9 @@ test("overview/sidebar/history polish: withheld score never reads as clean and h
   const s = makeSandbox();
   const withheld = withheldReport();
   call(s, `render(${JSON.stringify(withheld)})`);
+  // Drain the render-triggered background history refresh before pinning a
+  // synthetic history state below.
+  for (let i = 0; i < 4; i += 1) await new Promise((r) => setImmediate(r));
   assert.match(s.el("#sb-breakdown").innerHTML, /Score withheld — no penalty breakdown/i);
   assert.doesNotMatch(s.el("#sb-breakdown").innerHTML, /No score penalties/);
   assert.match(s.el("#sb-sevnav").innerHTML, /assessment not complete/i);

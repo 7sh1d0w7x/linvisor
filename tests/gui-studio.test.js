@@ -36,7 +36,7 @@ function makeEl() {
   };
 }
 
-function makeSandbox({ storage, staticData, search = "", desktop = false, historyCapture } = {}) {
+function makeSandbox({ storage, staticData, search = "", desktop = false, historyCapture, prompt = null, fetchImpl = null, locationOrigin = null } = {}) {
   const els = new Map();
   const lists = new Map();
   const store = storage || new Map();
@@ -61,6 +61,7 @@ function makeSandbox({ storage, staticData, search = "", desktop = false, histor
       matchMedia: () => ({ matches: false, addEventListener: () => {} }),
       addEventListener: () => {},
       location: null,
+      ...(prompt ? { prompt } : {}),
     },
     matchMedia: () => ({ matches: false, addEventListener: () => {} }),
     localStorage: {
@@ -70,8 +71,15 @@ function makeSandbox({ storage, staticData, search = "", desktop = false, histor
     },
     navigator: {}, performance: { now: () => Date.now() }, requestAnimationFrame: () => 0,
     setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
-    console, fetch: () => Promise.resolve({ ok: false }),
-    location: { search, pathname: "/", protocol: desktop ? "tauri:" : "http:", hostname: desktop ? "tauri.localhost" : "127.0.0.1" },
+    console, fetch: fetchImpl || (() => Promise.resolve({ ok: false })),
+    location: {
+      search,
+      pathname: "/",
+      protocol: desktop ? "tauri:" : "http:",
+      hostname: desktop ? "tauri.localhost" : "127.0.0.1",
+      origin: locationOrigin ?? (desktop ? "tauri://localhost" : "http://127.0.0.1:43901"),
+    },
+    URL,
     URLSearchParams,
   };
   sandbox.window.location = sandbox.location;
@@ -595,6 +603,7 @@ test("settings persistence: existing localStorage keys and session controls are 
 
 test("settings loaders: live API fills thresholds, ignore list and schedule slots", async () => {
   const s = makeSandbox();
+  s.sandbox.window.__LINVISOR_API_CAPABILITY__ = "ab".repeat(32);
   s.sandbox.fetch = async (url) => {
     if (String(url).includes("thresholds")) return { ok: true, json: async () => ({ thresholds: { diskFullPct: 87 }, defaults: { diskFullPct: 90, memLowRatio: 0.15 } }) };
     if (String(url).includes("ignore")) return { ok: true, json: async () => ({ patterns: ["Disk noisy"], codes: [], path: "/home/u/.config/linvisor/config.json" }) };
@@ -631,6 +640,266 @@ test("settings static and desktop: server-backed settings report unavailable sta
   assert.match(desktop.el("#st-schedule-slot").innerHTML, /Unavailable on desktop/);
   assert.doesNotMatch(desktop.el("#st-schedule-slot").innerHTML, /<button/);
   assert.match(desktop.el("#st-desktop-slot").innerHTML, /Desktop app/);
+});
+
+/* ================= Local API session capability ================= */
+
+test("api session: missing or failed capability rejects before fetch (browser and desktop)", async () => {
+  const browser = makeSandbox();
+  const browserCalls = [];
+  browser.sandbox.fetch = async (...args) => { browserCalls.push(args); return { ok: true, json: async () => ({ findings: [] }) }; };
+  await flush(4);
+  browserCalls.length = 0;
+  await assert.rejects(() => call(browser, "fetchReport()"), /session|capability|reload/i);
+  assert.equal(browserCalls.length, 0, "browser must not fetch without a capability");
+
+  browser.sandbox.window.__LINVISOR_API_CAPABILITY__ = "cd".repeat(32);
+  browser.sandbox.URL = URL;
+  await assert.rejects(
+    () => call(browser, 'apiFetch("https://api.github.com/repos/x/y")'),
+    /authorized backend origin/i,
+  );
+  assert.equal(browserCalls.length, 0, "capability must never be sent to external URLs");
+
+  const desktop = makeSandbox({ desktop: true });
+  desktop.sandbox.window.__LINVISOR_API_ERROR__ = "port 17321 already in use";
+  const desktopCalls = [];
+  desktop.sandbox.fetch = async (...args) => { desktopCalls.push(args); return { ok: true, json: async () => ({ findings: [] }) }; };
+  await assert.rejects(() => call(desktop, "fetchReport()"), /port 17321 already in use/);
+  assert.equal(desktopCalls.length, 0, "desktop must not contact an unverified backend");
+});
+
+test("api session: capability goes in the header, not URLs or localStorage; re-runs use POST", async () => {
+  const cap = "cd".repeat(32);
+  const browser = makeSandbox();
+  browser.sandbox.window.__LINVISOR_API_CAPABILITY__ = cap;
+  const calls = [];
+  browser.sandbox.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return { ok: true, json: async () => ({ generatedAt: "t", system: {}, findings: [] }) };
+  };
+  await flush(4);
+  calls.length = 0;
+
+  await call(browser, "fetchReport()");
+  await call(browser, "fetchReport({ save: true })");
+  await call(browser, "fetchReport({ refresh: true })");
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, "/api/report");
+  assert.equal(calls[0].init.headers["X-LinVisor-Capability"], cap);
+  assert.notEqual(calls[0].init.method, "POST");
+  assert.equal(calls[1].url, "/api/report");
+  assert.equal(calls[1].init.method, "POST");
+  assert.equal(calls[1].init.headers["X-LinVisor-Capability"], cap);
+  assert.equal(calls[1].init.body, JSON.stringify({ save: true }));
+  assert.equal(calls[2].init.method, "POST");
+  assert.equal(calls[2].init.body, JSON.stringify({ save: false }));
+  for (const c of calls) {
+    assert.ok(!c.url.includes(cap), "capability must never appear in a URL");
+    assert.ok(!JSON.stringify(c.init.body || "").includes(cap), "capability must never be in a request body");
+  }
+  for (const value of browser.store.values()) {
+    assert.ok(!String(value).includes(cap), "capability must never be persisted to localStorage");
+  }
+
+  const desktop = makeSandbox({ desktop: true });
+  desktop.sandbox.window.__LINVISOR_API_CAPABILITY__ = cap;
+  const desktopCalls = [];
+  desktop.sandbox.fetch = async (url, init) => {
+    desktopCalls.push({ url: String(url), init });
+    return { ok: true, json: async () => ({ generatedAt: "t", system: {}, findings: [] }) };
+  };
+  await call(desktop, "fetchReport()");
+  await call(desktop, "fetchReport({ save: true })");
+  assert.equal(desktopCalls[0].url, "http://127.0.0.1:17321/report");
+  assert.equal(desktopCalls[0].init.headers["X-LinVisor-Capability"], cap);
+  assert.equal(desktopCalls[1].url, "http://127.0.0.1:17321/report");
+  assert.equal(desktopCalls[1].init.method, "POST");
+  assert.equal(desktopCalls[1].init.headers["X-LinVisor-Capability"], cap);
+});
+
+test("api session: browser pairing prompts once, uses POST body, and initializes the dashboard", async () => {
+  const cap = "ef".repeat(32);
+  const calls = [];
+  let prompts = 0;
+  const s = makeSandbox({
+    prompt: () => {
+      prompts += 1;
+      return "abcd-efgh-jkmn-pqrs";
+    },
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init });
+      if (String(url) === "/api/pair") {
+        return { ok: true, json: async () => ({ ok: true, capability: cap }) };
+      }
+      if (String(url) === "/api/checks") return { ok: true, json: async () => ({ checks: [] }) };
+      if (String(url) === "/api/report") {
+        return { ok: true, json: async () => ({ generatedAt: "t", system: {}, findings: [] }) };
+      }
+      return { ok: false, status: 404, text: async () => "" };
+    },
+  });
+  await flush(8);
+  assert.equal(prompts, 1, "concurrent initial dashboard requests prompt once");
+  const pairCall = calls.find((c) => c.url === "/api/pair");
+  assert.ok(pairCall, "pairing request sent");
+  assert.equal(pairCall.init.method, "POST");
+  assert.equal(pairCall.init.redirect, "error");
+  assert.equal(pairCall.init.credentials, "omit");
+  assert.equal(pairCall.init.referrerPolicy, "no-referrer");
+  assert.equal(pairCall.init.headers["Content-Type"], "application/json");
+  assert.deepEqual(JSON.parse(pairCall.init.body), { code: "abcd-efgh-jkmn-pqrs" });
+  assert.ok(!Object.keys(pairCall.init.headers).some((k) => /capability/i.test(k)), "pairing request carries no capability header");
+  const reportCall = calls.find((c) => c.url === "/api/report");
+  assert.ok(reportCall, "dashboard loads the report after pairing");
+  assert.equal(reportCall.init.headers["X-LinVisor-Capability"], cap);
+  assert.equal(reportCall.init.redirect, "error");
+  assert.equal(reportCall.init.credentials, "omit");
+  for (const c of calls) {
+    assert.ok(!c.url.includes(cap), "capability never in a URL");
+    assert.ok(!c.url.includes("abcd-efgh"), "pairing code never in a URL");
+    assert.ok(!String(c.init.body || "").includes(cap), "capability never in a request body");
+  }
+  for (const value of s.store.values()) assert.ok(!String(value).includes(cap), "capability never in localStorage");
+  assert.equal(s.sandbox.window.__LINVISOR_API_CAPABILITY__, cap);
+});
+
+test("api session: pairing failures and redirected responses do not issue credentials", async () => {
+  const cap = "ef".repeat(32);
+  const s = makeSandbox();
+  await flush(4);
+  const calls = [];
+  s.sandbox.window.prompt = () => "abcd-efgh-jkmn-pqrs";
+  s.sandbox.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (String(url) === "/api/pair") {
+      return { ok: false, status: 401, text: async () => JSON.stringify({ ok: false, error: "Invalid pairing code." }) };
+    }
+    return { ok: true, json: async () => ({ findings: [] }) };
+  };
+  await assert.rejects(() => call(s, "fetchReport()"), /Invalid pairing code/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/pair");
+  assert.equal(s.sandbox.window.__LINVISOR_API_CAPABILITY__, undefined);
+  for (const value of s.store.values()) assert.ok(!String(value).includes(cap));
+
+  const redirectS = makeSandbox();
+  await flush(4);
+  redirectS.sandbox.window.prompt = () => "abcd-efgh-jkmn-pqrs";
+  const redirectCalls = [];
+  redirectS.sandbox.fetch = async (url, init) => {
+    redirectCalls.push({ url: String(url), init });
+    if (String(url) === "/api/pair") {
+      return {
+        ok: true,
+        redirected: true,
+        url: "http://127.0.0.1:43901/api/pair",
+        json: async () => ({ ok: true, capability: cap }),
+      };
+    }
+    return { ok: true, json: async () => ({ findings: [] }) };
+  };
+  await assert.rejects(() => call(redirectS, "fetchReport()"), /redirected/i);
+  assert.equal(redirectCalls.length, 1);
+  assert.equal(redirectCalls[0].url, "/api/pair");
+  assert.equal(redirectS.sandbox.window.__LINVISOR_API_CAPABILITY__, undefined);
+  assert.ok(!redirectCalls.some((c) => c.url === "/api/report"));
+
+  const apiRedirect = makeSandbox();
+  await flush(4);
+  apiRedirect.sandbox.window.__LINVISOR_API_CAPABILITY__ = cap;
+  const apiCalls = [];
+  apiRedirect.sandbox.fetch = async (url, init) => {
+    apiCalls.push({ url: String(url), init });
+    return { ok: true, redirected: true, url: "http://127.0.0.1:43901/api/report", json: async () => ({ findings: [] }) };
+  };
+  await assert.rejects(() => call(apiRedirect, "fetchReport()"), /redirected/i);
+  assert.equal(apiCalls.length, 1);
+  assert.equal(apiCalls[0].init.redirect, "error");
+  assert.equal(apiCalls[0].init.credentials, "omit");
+});
+
+test("api session: capability is restricted to the exact authorized backend origin and port", async () => {
+  const cap = "ef".repeat(32);
+  const browser = makeSandbox();
+  await flush(4);
+  browser.sandbox.window.__LINVISOR_API_CAPABILITY__ = cap;
+  const browserCalls = [];
+  browser.sandbox.fetch = async (url, init) => {
+    browserCalls.push({ url: String(url), init });
+    return { ok: true, json: async () => ({ findings: [] }) };
+  };
+  for (const url of [
+    "http://127.0.0.1:43902/api/report",
+    "http://localhost:43901/api/report",
+    "http://127.0.0.1:17321/report",
+    "https://127.0.0.1:43901/api/report",
+    "//127.0.0.1:43901/api/report",
+    "https://evil.example/api/report",
+  ]) {
+    await assert.rejects(() => call(browser, `apiFetch(${JSON.stringify(url)})`), /authorized backend origin/i);
+  }
+  assert.equal(browserCalls.length, 0, "wrong origins/ports must never receive fetch");
+  await call(browser, 'apiFetch("http://127.0.0.1:43901/api/report")');
+  assert.equal(browserCalls.length, 1);
+  assert.equal(browserCalls[0].init.headers["X-LinVisor-Capability"], cap);
+  assert.equal(browserCalls[0].init.redirect, "error");
+  assert.equal(browserCalls[0].init.credentials, "omit");
+
+  const desktop = makeSandbox({ desktop: true });
+  desktop.sandbox.window.__LINVISOR_API_CAPABILITY__ = cap;
+  const desktopCalls = [];
+  desktop.sandbox.fetch = async (url, init) => {
+    desktopCalls.push({ url: String(url), init });
+    return { ok: true, json: async () => ({ findings: [] }) };
+  };
+  for (const url of [
+    "http://127.0.0.1:17322/report",
+    "http://localhost:17321/report",
+    "https://127.0.0.1:17321/report",
+    "http://127.0.0.1:17321.evil.example/report",
+    "/report",
+  ]) {
+    await assert.rejects(() => call(desktop, `apiFetch(${JSON.stringify(url)})`), /authorized backend origin/i);
+  }
+  assert.equal(desktopCalls.length, 0, "desktop must only send to 127.0.0.1:17321");
+  await call(desktop, 'apiFetch("http://127.0.0.1:17321/report")');
+  assert.equal(desktopCalls.length, 1);
+  assert.equal(desktopCalls[0].init.headers["X-LinVisor-Capability"], cap);
+  assert.equal(desktopCalls[0].init.redirect, "error");
+  assert.equal(desktopCalls[0].init.credentials, "omit");
+
+  const offLoopback = makeSandbox();
+  await flush(4);
+  offLoopback.sandbox.window.__LINVISOR_API_CAPABILITY__ = cap;
+  const evilLocation = {
+    ...offLoopback.sandbox.location,
+    protocol: "https:",
+    hostname: "evil.example",
+    origin: "https://evil.example",
+  };
+  offLoopback.sandbox.location = evilLocation;
+  offLoopback.sandbox.window.location = evilLocation;
+  const offCalls = [];
+  offLoopback.sandbox.fetch = async (...args) => { offCalls.push(args); return { ok: true, json: async () => ({}) }; };
+  await assert.rejects(() => call(offLoopback, 'apiFetch("/api/report")'), /authorized backend origin/i);
+  assert.equal(offCalls.length, 0);
+});
+
+test("api session: 401 clears the in-memory capability so the next action re-pairs", async () => {
+  const s = makeSandbox();
+  await flush(4);
+  const oldCap = "ef".repeat(32);
+  s.sandbox.window.__LINVISOR_API_CAPABILITY__ = oldCap;
+  let calls = 0;
+  s.sandbox.fetch = async () => {
+    calls += 1;
+    return { ok: false, status: 401, text: async () => JSON.stringify({ error: "Unauthorized — missing or invalid session capability" }) };
+  };
+  await assert.rejects(() => call(s, "fetchReport()"), /Unauthorized/);
+  assert.equal(calls, 1);
+  assert.equal(s.sandbox.window.__LINVISOR_API_CAPABILITY__, undefined);
+  assert.equal(s.store.size, 0, "no credential persisted");
 });
 
 /* ================= Navigation / shared ================= */
