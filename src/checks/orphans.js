@@ -2,6 +2,7 @@
 import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Orphaned / unneeded packages — the #1 "how to free space on Arch"
@@ -14,6 +15,15 @@ export const orphans = defineCheck({
   id: "orphans",
   title: "Orphaned packages",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:pacman -Qtdq 2>&1 (Arch)",
+    "cmd:apt-get -s autoremove 2>/dev/null (Debian/Ubuntu)",
+    "cmd:dnf repoquery --unneeded --qf '%{name}' 2>/dev/null || dnf autoremove --assumeno 2>&1 | grep -E '^ Package ' (Fedora/RHEL)",
+    "cmd:zypper --non-interactive packages --unneeded 2>/dev/null (openSUSE)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const { pkg, family } = ctx.dist || {};
     let count = 0;
@@ -26,7 +36,7 @@ export const orphans = defineCheck({
       // prints to stderr instead, which `2>&1` folds in so it can be told apart
       // from the empty "no orphans" result.
       const res = await ctx.run("pacman -Qtdq 2>&1");
-      if (/\berror\b/i.test(res.stdout)) return [];
+      if (/\berror\b/i.test(res.stdout)) return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
       const pkgs = lines(res.stdout);
       count = pkgs.length;
       sample = pkgs.slice(0, 5).join(", ");
@@ -37,7 +47,7 @@ export const orphans = defineCheck({
       // database. Read the simulation and filter in JS, and if it did not run,
       // say nothing — the same bug the dnf branch was fixed for.
       const res = await ctx.run("apt-get -s autoremove 2>/dev/null");
-      if (!res.ok) return [];
+      if (!res.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(res)] });
       const pkgs = lines(res.stdout).filter((l) => /^Remv /i.test(l));
       count = pkgs.length;
       sample = pkgs.slice(0, 3).join("\n");
@@ -58,7 +68,9 @@ export const orphans = defineCheck({
         if (sample) evidence += `\n${sample}`;
       } else {
         const fallback = await ctx.run("dnf autoremove --assumeno 2>&1 | grep -E '^ Package '");
-        if (!fallback.ok && !String(fallback.stdout || "").trim()) return [];
+        if (!fallback.ok && !String(fallback.stdout || "").trim()) {
+          return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(res)] });
+        }
         count = lines(fallback.stdout).filter(Boolean).length;
         evidence = `dnf autoremove --assumeno: ${count} removable`;
       }
@@ -66,54 +78,63 @@ export const orphans = defineCheck({
       // No `| grep -c`: grep exits 0 on empty input, so a failed zypper printed
       // "0" and read as a tidy database. Count in JS after checking it ran.
       const res = await ctx.run("zypper --non-interactive packages --unneeded 2>/dev/null");
-      if (!res.ok) return [];
+      if (!res.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(res)] });
       count = lines(res.stdout).filter((l) => /^i/.test(l)).length;
       evidence = `zypper packages --unneeded: ${count} orphaned`;
     } else {
       // Unknown package manager — nothing to say (not a fault)
-      return [];
+      return checkOutcome("SKIPPED", { reasons: ["POLICY_SKIP"] });
     }
 
     if (count === 0) {
-      return [finding({
-        severity: "info",
-        code: "orphans/none",
-        title: "No orphaned packages",
-        detail: "No unneeded/orphaned packages were found. The package database is tidy.",
-        evidence: evidence || "0 orphaned",
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity: "info",
+          code: "orphans/none",
+          title: "No orphaned packages",
+          detail: "No unneeded/orphaned packages were found by the package manager query.",
+          evidence: evidence || "0 orphaned",
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     if (count >= 10) {
-      return [finding({
-        severity: "medium",
-        code: "orphans/many",
-        title: `${count} orphaned packages are installed`,
-        detail: `${count} packages are installed as dependencies but no longer required by any package. They waste disk space and slow down updates. This is especially common on Arch after removing a desktop environment or kernel.`,
-        evidence: sample ? `${evidence}\n${sample}` : evidence,
-        fix: family === "arch" ? "Remove them with `sudo pacman -Rns $(pacman -Qtdq)` (review the list first with `pacman -Qtd`)."
-          : family === "debian" ? "Remove them with `sudo apt autoremove`."
-          : family === "fedora" ? "Remove them with `sudo dnf autoremove`."
-          : family === "suse" ? "openSUSE has no bulk autoremove. Remove packages one at a time with `sudo zypper rm -u <package>`, which also cleans up the dependencies they pulled in."
-          : "Remove them with your package manager's autoremove command.",
-        confidence: "high",
-      })];
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity: "medium",
+          code: "orphans/many",
+          title: `${count} orphaned packages are installed`,
+          detail: `${count} packages are installed as dependencies but no longer required by any package. They waste disk space and slow down updates. This is especially common on Arch after removing a desktop environment or kernel.`,
+          evidence: sample ? `${evidence}\n${sample}` : evidence,
+          fix: family === "arch" ? "Remove them with `sudo pacman -Rns $(pacman -Qtdq)` (review the list first with `pacman -Qtd`)."
+            : family === "debian" ? "Remove them with `sudo apt autoremove`."
+            : family === "fedora" ? "Remove them with `sudo dnf autoremove`."
+            : family === "suse" ? "openSUSE has no bulk autoremove. Remove packages one at a time with `sudo zypper rm -u <package>`, which also cleans up the dependencies they pulled in."
+            : "Remove them with your package manager's autoremove command.",
+          confidence: "high",
+        })],
+      });
     }
 
-    return [finding({
-      severity: "info",
-      code: "orphans/some",
-      title: `${count} orphaned package${count === 1 ? "" : "s"} installed`,
-      detail: `${count} package${count === 1 ? " is" : "s are"} installed as dependencies but no longer required. Not urgent, but worth cleaning up.`,
-      evidence: sample ? `${evidence}\n${sample}` : evidence,
-      fix: family === "arch" ? "Remove with `sudo pacman -Rns $(pacman -Qtdq)` after reviewing `pacman -Qtd`."
-        : family === "debian" ? "Remove with `sudo apt autoremove`."
-        : family === "fedora" ? "Remove with `sudo dnf autoremove`."
-        : family === "suse" ? "openSUSE has no bulk autoremove. Remove one at a time with `sudo zypper rm -u <package>`."
-        : "Remove with your package manager's autoremove command.",
-      confidence: "high",
-    })];
+    return checkOutcome("FINDINGS", {
+      requiredComplete: true,
+      findings: [finding({
+        severity: "info",
+        code: "orphans/some",
+        title: `${count} orphaned package${count === 1 ? "" : "s"} installed`,
+        detail: `${count} package${count === 1 ? " is" : "s are"} installed as dependencies but no longer required. Not urgent, but worth cleaning up.`,
+        evidence: sample ? `${evidence}\n${sample}` : evidence,
+        fix: family === "arch" ? "Remove with `sudo pacman -Rns $(pacman -Qtdq)` after reviewing `pacman -Qtd`."
+          : family === "debian" ? "Remove with `sudo apt autoremove`."
+          : family === "fedora" ? "Remove with `sudo dnf autoremove`."
+          : family === "suse" ? "openSUSE has no bulk autoremove. Remove one at a time with `sudo zypper rm -u <package>`."
+          : "Remove with your package manager's autoremove command.",
+        confidence: "high",
+      })],
+    });
   },
 });

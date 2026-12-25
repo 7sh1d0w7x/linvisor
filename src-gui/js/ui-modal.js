@@ -58,7 +58,7 @@ function openHelp() {
     "<div><kbd>Enter</kbd> / <kbd>Space</kbd></div><div>Open or close a finding</div>" +
     "<div><kbd>Ctrl</kbd> <kbd>K</kbd></div><div>Open the command palette</div>" +
     "<div><kbd>/</kbd></div><div>Focus the search box</div>" +
-    "<div><kbd>1</kbd>–<kbd>5</kbd></div><div>Overview · History · Checks · System · Schedule views</div>" +
+    "<div><kbd>1</kbd>–<kbd>9</kbd></div><div>Overview · History · Diagnostics · System · Schedule · Security · Infrastructure · Performance · Network views</div>" +
     "<div><kbd>Esc</kbd></div><div>Close this dialog \u00b7 clear search &amp; filters \u00b7 close thresholds</div>" +
     '<div><kbd>F11</kbd></div><div>Fullscreen (desktop app; the browser has its own)</div>' +
     '<div><kbd>?</kbd></div><div>Show this help</div>' +

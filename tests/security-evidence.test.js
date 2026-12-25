@@ -179,7 +179,7 @@ test("security: restrictive nft base-chain filtering counts even when all servic
   assert.equal(outcome.findings[0].code, "security/firewall");
   assert.equal(outcome.findings[0].severity, "info");
   assert.equal(outcome.findings[0].provenance, "VERIFIED");
-  assert.match(outcome.findings[0].detail, /Active input filtering was observed/);
+  assert.match(outcome.findings[0].detail, /Restrictive nftables filtering was observed/);
   assert.match(outcome.findings[0].detail, /restrictive base chain on hook input \(policy drop\)/);
   assert.match(outcome.findings[0].detail, /full policy effectiveness and traffic coverage are not evaluated/);
   assert.match(outcome.findings[0].evidence, /active rules: nft=restrictive base chain on hook input/);

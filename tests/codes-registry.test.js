@@ -38,6 +38,7 @@ export const REGISTRY = {
   "audio/no-server": { sev: ["medium"], cat: "audio" },
   "audio/ok": { sev: ["info"], cat: "audio" },
   "audio/sinks-skipped": { sev: ["info"], cat: "audio" },
+  "audio/skipped": { sev: ["info"], cat: "audio" },
   // security / autologin
   "security/autologin": { sev: ["medium"], cat: "security" },
   "security/apparmor": { sev: ["info"], cat: "security" },

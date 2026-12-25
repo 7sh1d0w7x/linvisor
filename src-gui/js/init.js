@@ -105,6 +105,14 @@ $("#expandall").addEventListener("click", () => {
 })();
 
 // Re-run
+function setRerunState(btn, running) {
+  if (!btn) return;
+  btn.disabled = !!running;
+  if (btn.classList) btn.classList.toggle("is-running", !!running);
+  const label = typeof btn.querySelector === "function" ? btn.querySelector(".btn-label") : null;
+  if (label) label.textContent = running ? "Running\u2026" : "Re-run checks";
+  else btn.textContent = running ? "\u21bb Running\u2026" : "\u21bb Re-run checks";
+}
 async function load({ saveHistory = false } = {}) {
   const status = $("#status");
   const report = $("#report");
@@ -113,8 +121,7 @@ async function load({ saveHistory = false } = {}) {
   status.innerHTML = '<span class="spinner" aria-hidden="true"></span>Reading your system\u2026';
   $("#expandall").textContent = "\u229e Expand all";
   report.innerHTML = '<div class="skel-hero"></div><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card"></div>';
-  rerun.disabled = true;
-  rerun.textContent = "↻ Running…";
+  setRerunState(rerun, true);
   try {
     // Category grouping needs the check→category map; fetch it once before
     // the first render. Never fatal — grouping falls back to "Other".
@@ -138,8 +145,7 @@ async function load({ saveHistory = false } = {}) {
         : "Make sure the dashboard server is still running, then press Re-run checks.") +
       "</div>";
   } finally {
-    rerun.disabled = false;
-    rerun.textContent = "↻ Re-run checks";
+    setRerunState(rerun, false);
   }
 }
 $("#rerun").addEventListener("click", () => load({ saveHistory: true }));
@@ -150,7 +156,7 @@ if (pdfBtn) {
   pdfBtn.addEventListener("click", () => {
     document.querySelectorAll(".group, .card, .crow, details.ev").forEach(el => el.setAttribute("open", ""));
     setTimeout(() => window.print(), 120);
-    showToast("Print dialog opened \u2014 save as PDF");
+    showToast("Print dialog opened \u2014 not redacted; save as PDF");
   });
 }
 
@@ -280,16 +286,20 @@ setupNotifyButton();
 setupSidebar();
 setupModal();
 setupChecksMatrix();
-setupChecksView();
+setupDiagnosticsView();
+setupObservabilityWorkspaces();
+setupOverviewDashboard();
+setupReportsView();
+setupSettingsView();
 setupUrlSync();
 setupViews();
 setupBrand();
 
-// JSON export — the same versioned envelope /api/report serves.
+// JSON export — the same versioned envelope /api/report serves, unredacted.
 $("#copyjson")?.addEventListener("click", async () => {
   if (!lastData) return;
   await copyText(JSON.stringify(lastData, null, 2));
-  showToast("\u2713 JSON report copied");
+  showToast("\u2713 Raw JSON report copied (unredacted)");
 });
 
 // Keyboard shortcuts help (?)
@@ -305,25 +315,7 @@ $("#checkschip")?.addEventListener("click", openChecksMatrix);
 
 // Density toggle: compact card spacing, remembered across sessions.
 // Technical users get compact by default (more findings per viewport, less scroll).
-const densityBtn = $("#densitybtn");
-if (densityBtn) {
-  try {
-    const pref = localStorage.getItem("ld-density");
-    if (pref === "compact" || pref === null) document.body.classList.add("compact");
-  } catch { document.body.classList.add("compact"); }
-  const syncDensityBtn = () => {
-    const compact = document.body.classList.contains("compact");
-    densityBtn.setAttribute("aria-pressed", String(compact));
-    densityBtn.title = compact ? "Density: compact — click for comfortable" : "Density: comfortable — click for compact";
-  };
-  syncDensityBtn();
-  densityBtn.addEventListener("click", () => {
-    const compact = document.body.classList.toggle("compact");
-    try { localStorage.setItem("ld-density", compact ? "compact" : "comfortable"); } catch {}
-    syncDensityBtn();
-    showToast(compact ? "Compact density" : "Comfortable density");
-  });
-}
+initDensityPreference();
 
 // Initial load
 setupWideMode();

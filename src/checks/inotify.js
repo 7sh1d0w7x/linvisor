@@ -47,6 +47,7 @@
 import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
+import { checkOutcome, probeFailureReason, chooseFailureReason } from "./shared.js";
 
 const MAX_WATCHES = "cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null";
 const MAX_INSTANCES = "cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null";
@@ -81,6 +82,18 @@ export function limitOf(res) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+function skippedFinding(detail, evidence) {
+  return finding({
+    severity: "info",
+    code: "inotify/skipped",
+    title: "Inotify usage could not be measured",
+    detail,
+    evidence,
+    fix: null,
+    confidence: "high",
+  });
+}
+
 export const PARSERS = {
   watches: (text) => count(text, /^inotify wd:/),
   watchedFds: (text) => count(text, /^\/proc\/\d+\/fdinfo\//),
@@ -93,38 +106,59 @@ export const inotify = defineCheck({
   id: "inotify",
   title: "File watcher limits (inotify)",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:command -v find",
+    "file:/proc/self/fdinfo readability probe",
+    "file:/proc/sys/fs/inotify/max_user_watches",
+    "file:/proc/sys/fs/inotify/max_user_instances",
+    "proc:/proc/<pid>/fdinfo + /proc/<pid>/fd scan for numeric EUID",
+  ],
+  optionalSources: [
+    "file:/proc/sys/fs/inotify/max_queued_events (probed; not used for thresholds)",
+  ],
   async run(ctx) {
     // Two preconditions that make a zero meaningful. Without them, "0 watches"
     // may just mean "could not look".
     const finder = await ctx.run("command -v find 2>/dev/null");
     if (!finder.ok || !finder.stdout.trim()) {
-      return [finding({
-        severity: "info",
-        code: "inotify/skipped",
-        title: "Inotify usage could not be measured",
-        detail: "`find` is not available, so this user's processes cannot be enumerated and inotify usage cannot be observed.",
-        evidence: "find: not found",
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [probeFailureReason(finder)],
+        findings: [skippedFinding(
+          "`find` is not available, so this user's processes cannot be enumerated and inotify usage cannot be observed.",
+          "find: not found",
+        )],
+      });
     }
     const readable = await ctx.run("test -r /proc/self/fdinfo 2>/dev/null && echo ok");
     if (!readable.ok || !readable.stdout.includes("ok")) {
-      return [finding({
-        severity: "info",
-        code: "inotify/skipped",
-        title: "Inotify usage could not be measured",
-        detail: "`/proc/self/fdinfo` is not readable (hidepid, a sandbox, or a restricted PID namespace), so there is no reliable way to see this user's inotify instances.",
-        evidence: "/proc/self/fdinfo: not readable",
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [probeFailureReason(readable)],
+        findings: [skippedFinding(
+          "`/proc/self/fdinfo` is not readable (hidepid, a sandbox, or a restricted PID namespace), so there is no reliable way to see this user's inotify instances.",
+          "/proc/self/fdinfo: not readable",
+        )],
+      });
     }
 
     const [wRes, iRes, eRes] = await Promise.all([ctx.run(MAX_WATCHES), ctx.run(MAX_INSTANCES), ctx.run(MAX_EVENTS)]);
     const maxWatches = limitOf(wRes);
     const maxInstances = limitOf(iRes);
-    if (maxWatches === null && maxInstances === null) return [];
+    if (maxWatches === null && maxInstances === null) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [chooseFailureReason([wRes, iRes])],
+        findings: [skippedFinding(
+          "Neither `/proc/sys/fs/inotify/max_user_watches` nor `max_user_instances` returned a usable limit, so inotify usage cannot be judged.",
+          "inotify limit files: unreadable",
+        )],
+      });
+    }
+    const limitIssues = [];
+    if (maxWatches === null) limitIssues.push(probeFailureReason(wRes));
+    if (maxInstances === null) limitIssues.push(probeFailureReason(iRes));
+    const limitReason = ["REQUIRED_SOURCE_TIMEOUT", "PERMISSION_DENIED", "MISSING_TOOL", "SOURCE_UNREADABLE"]
+      .find((reason) => limitIssues.includes(reason)) || "SOURCE_UNREADABLE";
 
     const [watchRes, watchedRes, fdsRes] = await Promise.all([
       ctx.run(WATCH_LINES),
@@ -133,15 +167,13 @@ export const inotify = defineCheck({
     ]);
 
     if (watchRes.timedOut || watchedRes.timedOut || fdsRes.timedOut) {
-      return [finding({
-        severity: "info",
-        code: "inotify/skipped",
-        title: "Inotify usage could not be measured",
-        detail: "Scanning this user's `/proc` entries timed out, so the observation is incomplete and no usage claim is made.",
-        evidence: "fdinfo scan: timed out",
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["REQUIRED_SOURCE_TIMEOUT"],
+        findings: [skippedFinding(
+          "Scanning this user's `/proc` entries timed out, so the observation is incomplete and no usage claim is made.",
+          "fdinfo scan: timed out",
+        )],
+      });
     }
 
     const all = [watchRes.stdout, watchedRes.stdout, fdsRes.stdout].join("\n");
@@ -160,17 +192,14 @@ export const inotify = defineCheck({
     const permissionProblems = denied > 0;
     const sawNothing = watches === 0 && watchedFds === 0 && inotifyFds === 0;
     if (sawNothing && permissionProblems) {
-      return [finding({
-        severity: "info",
-        code: "inotify/skipped",
-        title: "Inotify usage could not be measured",
-        detail: "Every `/proc` entry this user's processes exposed was unreadable, so a zero reading would be a guess rather than a measurement.",
-        evidence: `permission errors: ${denied}`,
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["PERMISSION_DENIED"],
+        findings: [skippedFinding(
+          "Every `/proc` entry this user's processes exposed was unreadable, so a zero reading would be a guess rather than a measurement.",
+          `permission errors: ${denied}`,
+        )],
+      });
     }
-    if (sawNothing) return [];
 
     // Instances: watched descriptors plus descriptors that point at an inotify
     // instance with no watches. Both are descriptor counts, not instance counts.
@@ -222,7 +251,7 @@ export const inotify = defineCheck({
           title: `Inotify instances observed at ${Math.round(ratio * 100)}% (${instances} of ${maxInstances})`,
           detail: `About ${instances} of this user's ${maxInstances} inotify instances were observed. ${zeroWatch ? `${zeroWatch} of them (by descriptor count) have no watches. ` : ""}${approx}${partialNote}`,
           evidence: `max_user_instances=${maxInstances} · observed ${instances} (${Math.round(ratio * 100)}%) · watched fds ${watchedFds}, inotify fds ${inotifyFds}${partial ? " · partial scan" : ""}`,
-          fix: `Find the processes holding them before changing limits: \`ls -l /proc/*/fd/* 2>/dev/null | grep -c anon_inode:inotify\` per process, then close what you do not need. Raising \`fs.inotify.max_user_instances\` before confirming the count can hide a leak.`,
+          fix: `Find the processes holding them before changing limits: \`for p in /proc/[0-9]*; do n=$(ls -l "$p"/fd/* 2>/dev/null | grep -c anon_inode:inotify); [ "$n" -gt 0 ] && echo "$n \${p##*/}"; done | sort -rn | head\`, then close what you do not need. Raising \`fs.inotify.max_user_instances\` before confirming the count can hide a leak.`,
           confidence: "low",
         }));
       }
@@ -231,17 +260,39 @@ export const inotify = defineCheck({
     // A partial observation below the threshold is not a healthy result: say
     // that the measurement was incomplete, without penalising the score (info).
     if (findings.length === 0 && partial) {
+      const raceNote = races > 0
+        ? ` ${races} process entr${races === 1 ? "y" : "ies"} also disappeared during the scan; that is a normal race, not an extra permission restriction.`
+        : "";
       findings.push(finding({
         severity: "info",
         code: "inotify/partial",
         title: "Inotify usage could only be partly observed",
-        detail: `Some of this user's /proc entries were unreadable, so the observed ${watches} watch(es) and ${instances} instance(s) are an incomplete picture. No usage claim is made from it. ${partialNote.trim()}`,
+        detail: `Some of this user's /proc entries were unreadable, so the observed ${watches} watch(es) and ${instances} instance(s) are an incomplete lower-bound picture. No usage claim is made from it.${raceNote}`,
         evidence: `permission errors: ${denied} · races: ${races} · observed ${watches} watch(es), ${instances} instance(s)`,
         fix: null,
         confidence: "high",
       }));
     }
 
-    return findings;
+    if (findings.length > 0) {
+      const incomplete = partial || limitIssues.length > 0;
+      return incomplete
+        ? checkOutcome("PARTIAL", { findings, reasons: ["PARTIAL_EVIDENCE"] })
+        : checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+
+    if (limitIssues.length > 0) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [limitReason],
+        findings: [skippedFinding(
+          "One of the inotify limit files could not be read, so a complete usage claim is not possible.",
+          `inotify limits incomplete: ${limitIssues.join(", ")}`,
+        )],
+      });
+    }
+
+    // An observed zero (with a readable scan and limits) is a genuine clean
+    // measurement, not a skip: PASS with requiredComplete.
+    return checkOutcome("PASS", { requiredComplete: true });
   },
 });

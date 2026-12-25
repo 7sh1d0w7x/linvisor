@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-const css = readFileSync(new URL("../src-gui/css/base.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../src-gui/css/tokens.css", import.meta.url), "utf8");
 
 function themeVars(sel) {
   const i = css.indexOf(sel);

@@ -3,13 +3,14 @@
 function currentTheme() { try { return localStorage.getItem("ld-theme") || "auto"; } catch { return "auto"; } }
 /* Theme button icon: crescent for dark, sun for light — each wrapped in the
    .ico pattern so the emoji shows only if inline SVG ever fails to render. */
-const THEME_ICON_MOON = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span class="fb">🌙</span>';
-const THEME_ICON_SUN  = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5 5l2.1 2.1M16.9 16.9 19 19M19 5l-2.1 2.1M7.1 16.9 5 19" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span class="fb">☀️</span>';
+const THEME_ICON_MOON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg><span class="fb">🌙</span>';
+const THEME_ICON_SUN  = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><circle cx="12" cy="12" r="4.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.6v2.8M12 18.6v2.8M2.6 12h2.8M18.6 12h2.8M5.3 5.3l2 2M16.7 16.7l2 2M18.7 5.3l-2 2M7.3 16.7l-2 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="fb">☀️</span>';
 
-const THEME_ICON_TERM = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 5l7 7-7 7M12 19h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="fb">&gt;_</span>';
+const THEME_ICON_TERM = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4.5 5.2l6.8 6.8-6.8 6.8M12.4 18.8h7.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="fb">&gt;_</span>';
 
-/* Browser chrome (mobile address bar, PWA titlebar) follows the theme. */
-const THEME_BG = { dark: "#080a11", light: "#f4f6fa", terminal: "#060906" };
+/* Browser chrome (mobile address bar, PWA titlebar) follows the theme.
+   Values mirror --bg in tokens.css for dark, light and terminal. */
+const THEME_BG = { dark: "#080F1C", light: "#F3F6FA", terminal: "#060B12" };
 
 function applyTheme() {
   const t = currentTheme();
@@ -24,6 +25,14 @@ function applyTheme() {
     btn.innerHTML = '<span class="ico" aria-hidden="true">' + (theme === "terminal" ? THEME_ICON_TERM : theme === "dark" ? THEME_ICON_MOON : THEME_ICON_SUN) + "</span>";
     btn.title = "Theme: " + t + " \u2014 click to change";
   }
+  if (typeof settingsSyncFromShell === "function") settingsSyncFromShell();
+}
+function setThemePreference(pref) {
+  if (!THEME_ORDER.includes(pref)) return false;
+  try { localStorage.setItem("ld-theme", pref); } catch {}
+  applyTheme();
+  if (typeof syncUrlState === "function") syncUrlState();
+  return true;
 }
 function cycleTheme() {
   const next = THEME_ORDER[(THEME_ORDER.indexOf(currentTheme()) + 1) % THEME_ORDER.length];

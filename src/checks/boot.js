@@ -3,6 +3,7 @@ import { lines, pct } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { oldKernelClean, bootloaderRefresh } from "../distro.js";
+import { checkOutcome, chooseFailureReason } from "./shared.js";
 
 /**
  * Boot partition and bootloader health.
@@ -15,11 +16,23 @@ export const boot = defineCheck({
   id: "boot",
   title: "Boot partition",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:df -P /boot 2>/dev/null",
+    "cmd:df -P /boot/efi 2>/dev/null",
+    "cmd:ls /boot/grub/grub.cfg /boot/grub2/grub.cfg /boot/loader/entries/*.conf 2>/dev/null | head -1",
+    "cmd:ls /boot/efi/EFI/*/grub*.cfg /boot/efi/EFI/*/grubx64.efi 2>/dev/null | head -1",
+    "cmd:test -d /boot 2>/dev/null && echo yes",
+    "cmd:ls /boot/vmlinuz-* 2>/dev/null | head -1",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
+    const trustedRows = [];
 
     // Skip on image-based systems where /boot is the deployed ostree image
-    if (ctx.dist && ctx.dist.imageBased) return findings;
+    if (ctx.dist && ctx.dist.imageBased) return checkOutcome("NOT_APPLICABLE", { reasons: ["NOT_APPLICABLE_ATOMIC"] });
 
     // Check /boot and /boot/efi usage via df -P (POSIX, one line per FS)
     // No `| tail`: the pipeline's exit status is tail's, so a failed df looked
@@ -43,6 +56,8 @@ export const boot = defineCheck({
       const fs = p[0];
       // Skip pseudo mounts that df reports for /boot/efi when not mounted
       if (fs === "tmpfs" || fs === "efivarfs") continue;
+      const row = df.stdout.trim().split("\n").pop().trim();
+      trustedRows.push({ mount, row });
       // /boot/efi is tiny (100-600M); 80% is already critical
       const warn = mount === "/boot/efi" ? 70 : 80;
       const crit = mount === "/boot/efi" ? 85 : 90;
@@ -52,11 +67,13 @@ export const boot = defineCheck({
           code: "boot/full",
           dedupeKey: `boot:${mount}`,
           title: `${label} is nearly full (${use}% used)`,
-          detail: `${label} is ${use}% full. Kernel updates write to ${mount} and will fail with "No space left on device" when it fills up. Old kernels are the usual culprit.`,
+          detail: mount === "/boot/efi"
+            ? `${label} is ${use}% full. EFI system partition space is used by firmware/bootloader files and updates; if it fills, firmware updates or boot entries can fail.`
+            : `${label} is ${use}% full. Kernel updates write to /boot and will fail with "No space left on device" when it fills up. Old kernels are the usual culprit.`,
           evidence: df.stdout.trim(),
           fix: mount === "/boot/efi"
             ? "Do not delete EFI files manually. Check `df -h /boot/efi` and remove stale vendor dirs only if you know what they are, or enlarge the partition."
-            : "Remove old kernels: `sudo dnf remove --oldinstallonly --setopt installonly_limit=2 kernel` (Fedora) or `sudo apt autoremove --purge` (Debian/Ubuntu), then `df -h /boot`.",
+            : `Remove old kernels (${oldKernelClean(ctx.dist)}), then check \`df -h /boot\`.`,
           confidence: "high",
         }));
       } else if (use >= warn) {
@@ -65,9 +82,13 @@ export const boot = defineCheck({
           code: "boot/full",
           dedupeKey: `boot:${mount}`,
           title: `${label} is getting full (${use}% used)`,
-          detail: `${label} is ${use}% full. It will block the next kernel update if it keeps growing.`,
+          detail: mount === "/boot/efi"
+            ? `${label} is ${use}% full. Firmware/bootloader updates may fail if it keeps growing.`
+            : `${label} is ${use}% full. It can block the next kernel update if it keeps growing.`,
           evidence: df.stdout.trim(),
-          fix: `Clean old kernels (${oldKernelClean(ctx.dist)}) and re-check \`df -h ${mount}\`.`,
+          fix: mount === "/boot/efi"
+            ? "Inspect with `df -h /boot/efi` and remove stale vendor files only if you know what they are; do not delete EFI bootloader files."
+            : `Clean old kernels (${oldKernelClean(ctx.dist)}) and re-check \`df -h /boot\`.`,
           confidence: "high",
         }));
       }
@@ -81,9 +102,11 @@ export const boot = defineCheck({
     const hasEfi = efi.ok && efi.stdout.trim() !== "";
     // Also check if /boot even exists (containers/chroots may have no /boot)
     const hasBoot = await ctx.run("test -d /boot 2>/dev/null && echo yes");
-    if (!hasBoot.ok || hasBoot.stdout.trim() !== "yes") return findings;
+    if (!hasBoot.ok || hasBoot.stdout.trim() !== "yes") {
+      return checkOutcome("SKIPPED", { reasons: ["POLICY_SKIP"], findings });
+    }
     // If we already reported a full boot partition, don't add noise
-    if (findings.length > 0) return findings;
+    if (findings.length > 0) return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     if (!hasGrub && !hasEfi) {
       // Only flag on systems that actually have a /boot with kernels
       const hasKernel = await ctx.run("ls /boot/vmlinuz-* 2>/dev/null | head -1");
@@ -100,23 +123,28 @@ export const boot = defineCheck({
       }
     }
 
+    const anyDf = trustedRows.length > 0;
     if (findings.length === 0) {
-      // Emit a healthy signal only when we actually saw /boot — containers
-      // with no boot at all stay silent (they would have returned earlier).
-      const anyDf = (bootDf.ok && bootDf.stdout.trim()) || (efiDf.ok && efiDf.stdout.trim());
       if (anyDf) {
+        const configFound = hasGrub || hasEfi;
         findings.push(finding({
           severity: "info",
           code: "boot/ok",
           title: "Boot partition looks healthy",
-          detail: "The boot partition has free space and a bootloader config is present.",
-          evidence: (bootDf.stdout.trim() || efiDf.stdout.trim()).split("\n")[0],
+          detail: configFound
+            ? "The checked boot filesystem has free space and a bootloader config was found."
+            : "The checked boot filesystem has free space, but no bootloader config was found in the checked locations.",
+          evidence: trustedRows.map((r) => r.row).join("\n"),
           fix: null,
           confidence: "high",
         }));
+      } else {
+        return checkOutcome("UNAVAILABLE", { reasons: [chooseFailureReason([bootDf, efiDf])] });
       }
     }
 
-    return findings;
+    return anyDf
+      ? checkOutcome("FINDINGS", { findings, requiredComplete: true })
+      : checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings });
   },
 });

@@ -3,6 +3,7 @@ import { lines, pct, num } from "../utils.js";
 import { finding } from "../findings.js";
 import { pkgCacheClean } from "../distro.js";
 import { defineCheck } from "./define.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Real partitions only. We deliberately exclude pseudo-filesystems and the
@@ -24,7 +25,11 @@ const EXCLUDED_FS = new Set([
  */
 function diskFinding({ mount, use, avail, evidence, root = false, t, device, dist }) {
   const label = root ? "Root partition" : `Partition ${mount}`;
-  const free = `${Math.round(avail / 1024 ** 3)} GB free`;
+  const free = avail >= 1024 ** 3
+    ? `${Math.round(avail / 1024 ** 3)} GB free`
+    : avail > 0
+      ? `${Math.max(1, Math.round(avail / 1024 ** 2))} MB free`
+      : "0 MB free";
   if (use >= t.diskFullPct) {
     return finding({
       severity: "high",
@@ -58,27 +63,43 @@ export const disk = defineCheck({
   id: "disk",
   title: "Disk space",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:df -P -B1 --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
     const t = ctx.thresholds;
+    const skippedFinding = (detail, evidence) => finding({
+      severity: "info",
+      code: "disk/skipped",
+      title: "Disk space check skipped",
+      detail,
+      evidence,
+      fix: null,
+      confidence: "medium",
+    });
+
     const res = await ctx.run("df -P -B1 --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2");
     if (!res.ok) {
-      // BusyBox/minimal `df` rejects the GNU flags: say the check was skipped
-      // instead of silently reporting nothing (a silent core check is worse).
-      return [finding({
-        severity: "info",
-        code: "disk/skipped",
-        title: "Disk space check skipped",
-        detail: "`df` is not available or does not support the required flags on this system (BusyBox/minimal images), so disk usage could not be checked.",
-        evidence: (res.stderr || "df: unusable output").trim().slice(0, 200),
-        fix: null,
-        confidence: "medium",
-      })];
+      const reason = probeFailureReason(res);
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [reason],
+        findings: [skippedFinding(
+          "`df` is not available or does not support the required flags on this system (BusyBox/minimal images), so disk usage could not be checked.",
+          (res.stderr || `df: ${reason}`).trim().slice(0, 200),
+        )],
+      });
     }
 
-    for (const l of lines(res.stdout).slice(1)) {
+    const dataLines = lines(res.stdout).slice(1);
+    let parsedRows = 0;
+    for (const l of dataLines) {
       const p = l.split(/\s+/);
       if (p.length < 6) continue;
+      parsedRows += 1;
       const mount = p[5];
       // AppImage runtime mounts (fuse-mounted squashfs at /tmp/.mount_*,
       // device named *.AppImage) always report 100% by design — a fixed-size
@@ -92,6 +113,15 @@ export const disk = defineCheck({
       const f = diskFinding({ mount, use, avail, evidence: l, t, device: p[0], dist: ctx.dist });
       if (f) findings.push(f);
     }
+    if (parsedRows === 0) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [skippedFinding(
+          "`df` returned no readable filesystem rows, so disk usage could not be checked. No clean result is claimed.",
+          "df -P -B1: no parseable rows",
+        )],
+      });
+    }
 
     // Root mount: skip composefs/ostree layers (immutable distros), keep real roots.
     const rootLine = lines(res.stdout).find((l) => l.split(/\s+/)[5] === "/");
@@ -104,6 +134,9 @@ export const disk = defineCheck({
         if (f) findings.push(f);
       }
     }
-    return findings;
+    if (findings.length > 0) {
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    return checkOutcome("PASS", { requiredComplete: true });
   },
 });

@@ -685,8 +685,8 @@ export const security = defineCheck({
         findings.push(finding({
           severity: "info",
           code: "security/firewall",
-          title: "Firewall is active",
-          detail: `Active input filtering was observed in the inspected nftables ruleset (${verifiedFiltering.join("; ")}${managerNote}). This verifies the observed restrictive base-chain policy/rules only; full policy effectiveness and traffic coverage are not evaluated.`,
+          title: "Restrictive nftables filtering observed",
+          detail: `Restrictive nftables filtering was observed in the inspected ruleset (${verifiedFiltering.join("; ")}${managerNote}). This verifies only the observed base-chain policy/rules; full policy effectiveness and traffic coverage are not evaluated.`,
           evidence,
           fix: null,
           confidence: "high",
@@ -697,7 +697,7 @@ export const security = defineCheck({
         findings.push(finding({
           severity: "info",
           code: "security/firewall",
-          title: "Firewall is active",
+          title: "Firewall manager is active — filtering not verified",
           detail: `Firewall manager activity was observed (${[...new Set(managerActive)].join("; ")}), but no restrictive active input filtering base chain was verified; this finding is not verified security.`,
           evidence,
           fix: null,
@@ -726,7 +726,7 @@ export const security = defineCheck({
       findings.push(finding({
         severity: "info",
         code: "security/firewall",
-        title: "Firewall is active",
+        title: "Firewall activity observed — policy not verified",
         detail: `Firewall activity was observed (${positiveActive.join("; ")}), but required firewall evidence is incomplete (${issueSummary}); this finding is not verified security.`,
         evidence,
         fix: null,
@@ -762,11 +762,17 @@ export const security = defineCheck({
     }
 
     if (apparmor.profiles.length > 0) {
+      const modes = [...new Set(apparmor.profiles
+        .map((line) => (line.match(/\((enforce|complain|kill|unconfined)\)$/) || [])[1])
+        .filter(Boolean))];
+      const notEnforcing = modes.some((mode) => mode === "complain" || mode === "unconfined");
       findings.push(finding({
         severity: "info",
         code: "security/apparmor",
-        title: "AppArmor is active",
-        detail: "AppArmor is enforcing application confinement, the standard hardening on Debian/Ubuntu-family systems.",
+        title: "AppArmor profiles are loaded",
+        detail: notEnforcing
+          ? `AppArmor profiles are loaded, but among the sampled profiles the modes include ${modes.join(", ")}; complain/unconfined profiles do not enforce confinement.`
+          : `AppArmor profiles are loaded (sampled modes: ${modes.join(", ") || "unknown"}). This check reads only the first profiles, not every profile's policy.`,
         evidence: apparmor.profiles.slice(0, 2).join("\n"),
         fix: null,
         confidence: "high",
@@ -777,8 +783,8 @@ export const security = defineCheck({
       findings.push(finding({
         severity: "info",
         code: "security/auto-update",
-        title: "Automatic update service is active",
-        detail: "A package update service is running, so security updates are likely to arrive automatically.",
+        title: "Package update service or cache is active",
+        detail: "An active package service or metadata-cache unit was observed; this alone does not verify that security updates are installed automatically.",
         evidence: autoUpdateActive.join(", "),
         fix: null,
         confidence: "medium",

@@ -146,6 +146,14 @@ stderr and are not listed, because they are not running.
 The `updates` check refreshes package metadata, which is the slowest thing in
 a full run (~5s with dnf). Its result is cached for 30 minutes at
 `~/.cache/linvisor/updates.json` (override with `LINVISOR_CACHE`;
-disable with `LINVISOR_UPDATES_TTL_MS=0`). A failed check is never
-cached, so the next run retries. The cache is a bonus, never a dependency —
-if it cannot be written, the check just runs uncached.
+disable with `LINVISOR_UPDATES_TTL_MS=0`). `snap`, `firmware`, `flatpak` and
+clean `packages` results use the same TTL cache. A failed check is never
+cached, so the next run retries.
+
+Each cache entry records the check's contract fingerprint (id, contract and
+detection versions and required/optional source metadata) plus the runtime
+context that produced it (uid/euid and distro profile). If the check version,
+privilege or distro context changes, the entry is ignored and the probe runs
+again instead of serving stale evidence; legacy unbound cache entries are
+ignored too. The cache is a bonus, never a dependency — if it cannot be
+written, the check just runs uncached.

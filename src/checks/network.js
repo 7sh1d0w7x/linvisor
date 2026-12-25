@@ -3,6 +3,7 @@ import { lines, plural } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { pkgInstall } from "../distro.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Network connectivity: default route and DNS resolution. This is the #1
@@ -15,6 +16,18 @@ export const network = defineCheck({
   id: "network",
   title: "Network connectivity and DNS",
   category: "network",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:command -v ip 2>/dev/null",
+    "cmd:ip -brief addr show 2>/dev/null",
+    "cmd:ip route show default 2>/dev/null",
+    "cmd:getent ahostsv4 kernel.org 2>&1 | head -1",
+  ],
+  optionalSources: [
+    "file:/proc/sys/net/netfilter/nf_conntrack_count",
+    "file:/proc/sys/net/netfilter/nf_conntrack_max",
+  ],
   async run(ctx) {
     const findings = [];
 
@@ -38,19 +51,21 @@ export const network = defineCheck({
         fix: `Install iproute2 (${pkgInstall(ctx.dist, { fedora: "iproute", "*": "iproute2" })}) and re-run.`,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
     }
+    if (!addr.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(addr)] });
 
     const interfaces = lines(addr.stdout).filter((l) => / UP /.test(l));
     const ifaceNames = interfaces.length ? interfaces.map((l) => l.split(/\s+/)[0]).join(", ") : "none";
 
-    if (!route.ok || route.stdout.trim() === "") {
+    if (!route.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(route)] });
+    if (route.stdout.trim() === "") {
       findings.push(finding({
         severity: "medium",
         code: "network/no-route",
         title: "No default network route",
         detail:
-          "The system has no default gateway, so it cannot reach the internet. " +
+          "The system has no IPv4 default route, so off-link IPv4/internet traffic via a gateway cannot work. " +
           (interfaces.length
             ? `Active ${plural(interfaces.length, "interface")}: ${ifaceNames}.`
             : "No network interface is up."),
@@ -60,7 +75,7 @@ export const network = defineCheck({
           : "Bring an interface up: `nmcli device status` to see what is available, then `nmcli device connect <iface>`.",
         confidence: "medium",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     // DNS is only meaningful when there is a route. Time the resolution to
@@ -80,7 +95,10 @@ export const network = defineCheck({
         fix: null,
         confidence: "medium",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
+    }
+    if (dns.timedOut || dns.truncated) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(dns)] });
     }
     if (!dns.ok || dns.stdout.trim() === "") {
       findings.push(finding({
@@ -94,16 +112,17 @@ export const network = defineCheck({
         fix: "Check /etc/resolv.conf, re-apply your connection (`nmcli device reapply <iface>`), and if you use a VPN check its DNS settings.",
         confidence: "medium",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
-    if (dnsMs > (ctx.thresholds.dnsSlowMs ?? 500)) {
+    const dnsSlowMs = ctx.thresholds.dnsSlowMs ?? 500;
+    if (dnsMs > dnsSlowMs) {
       findings.push(finding({
         severity: "medium",
         code: "network/dns-slow",
         title: `DNS resolution is slow (${dnsMs}ms)` ,
         detail:
-          `kernel.org resolved in ${dnsMs}ms — normal is under 100ms. ` +
+          `kernel.org resolved in ${dnsMs}ms, above the ${dnsSlowMs}ms slow-resolution threshold. ` +
           "Slow DNS makes every web request feel sluggish.",
         evidence: `getent ahostsv4 kernel.org → ${dns.stdout.trim().split("\n")[0]} (${dnsMs}ms)`,
         fix: "Check /etc/resolv.conf for slow or misconfigured nameservers. Consider switching to a faster resolver (e.g. 1.1.1.1 or 8.8.8.8).",
@@ -135,19 +154,21 @@ export const network = defineCheck({
           fix: `Raise the limit with \`sudo sysctl -w net.netfilter.nf_conntrack_max=${Math.max(max * 2, 262144)}\` and persist it in /etc/sysctl.d/. If the count keeps climbing, look for leaked connections: \`conntrack -S\` and \`ss -tan state established | wc -l\`.`,
           confidence: "high",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
     }
 
-    findings.push(finding({
-      severity: "info",
-      code: "network/ok",
-      title: "Network and DNS look healthy",
-      detail: `There is a default route and the system resolver works (kernel.org resolved in ${dnsMs}ms).`,
-      evidence: route.stdout.trim().split("\n")[0],
-      fix: null,
-      confidence: "high",
-    }));
-    return findings;
+    if (findings.length === 0) {
+      findings.push(finding({
+        severity: "info",
+        code: "network/ok",
+        title: "Network and DNS look healthy",
+        detail: `There is a default route and the system resolver works (kernel.org resolved in ${dnsMs}ms).`,
+        evidence: route.stdout.trim().split("\n")[0],
+        fix: null,
+        confidence: "high",
+      }));
+    }
+    return checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

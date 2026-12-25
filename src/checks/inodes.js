@@ -2,6 +2,7 @@
 import { lines, pct, num } from "../utils.js";
 import { finding } from "../findings.js";
 import { defineCheck } from "./define.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Inode exhaustion — the classic "No space left on device" when `df -h`
@@ -27,9 +28,9 @@ function inodeFinding({ mount, use, evidence, root = false, t, device }) {
       code: "inodes/full",
       dedupeKey: `inodes:${device}`,
       title: `${label} has almost no free inodes`,
-      detail: `${root ? "The root partition (/) " : `The partition at ${mount} `}has ${use}% of its inodes in use. New files cannot be created even though disk space may still be free — this is the classic cause of "No space left on device" with free space showing in df -h.`,
+      detail: `${root ? "The root partition (/) " : `The partition at ${mount} `}has ${use}% of its inodes in use. If the inode table fills, new files cannot be created even though df -h may still show free space — the classic "No space left on device" false alarm.`,
       evidence,
-      fix: `Find what is eating inodes with \`sudo find ${mount} -xdev -type f | cut -d/ -f3 | sort | uniq -c | sort -rn | head -20\` (many tiny files — caches, logs, mail). Clean the culprit and re-run.`,
+      fix: `Find what is eating inodes with \`sudo find ${mount} -xdev -type f -printf '%P\\n' 2>/dev/null | cut -d/ -f1 | sort | uniq -c | sort -rn | head -20\` (many tiny files — caches, logs, mail). Clean the culprit and re-run.`,
       confidence: "high",
     });
   }
@@ -41,7 +42,7 @@ function inodeFinding({ mount, use, evidence, root = false, t, device }) {
       title: `${label} is getting low on inodes`,
       detail: `${root ? "The root partition (/) " : `The partition at ${mount} `}has ${use}% of its inodes in use. It is not urgent yet, but worth cleaning up before it blocks writes.`,
       evidence,
-      fix: `Check \`sudo find ${mount} -xdev -type f | cut -d/ -f3 | sort | uniq -c | sort -rn | head -20\` and clean caches/logs with many small files.`,
+      fix: `Check \`sudo find ${mount} -xdev -type f -printf '%P\\n' 2>/dev/null | cut -d/ -f1 | sort | uniq -c | sort -rn | head -20\` and clean caches/logs with many small files.`,
       confidence: "high",
     });
   }
@@ -52,25 +53,42 @@ export const inodes = defineCheck({
   id: "inodes",
   title: "Inode usage",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:df -iP --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
     const t = ctx.thresholds;
+    const skippedFinding = (detail, evidence) => finding({
+      severity: "info",
+      code: "inodes/skipped",
+      title: "Inode check skipped",
+      detail,
+      evidence,
+      fix: null,
+      confidence: "medium",
+    });
+
     const res = await ctx.run("df -iP --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2");
     if (!res.ok) {
-      return [finding({
-        severity: "info",
-        code: "inodes/skipped",
-        title: "Inode check skipped",
-        detail: "`df -i` is not available or does not support the required flags on this system (BusyBox/minimal images), so inode usage could not be checked.",
-        evidence: (res.stderr || "df -i: unusable output").trim().slice(0, 200),
-        fix: null,
-        confidence: "medium",
-      })];
+      const reason = probeFailureReason(res);
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [reason],
+        findings: [skippedFinding(
+          "`df -i` is not available or does not support the required flags on this system (BusyBox/minimal images), so inode usage could not be checked.",
+          (res.stderr || `df -i: ${reason}`).trim().slice(0, 200),
+        )],
+      });
     }
 
+    let parsedRows = 0;
     for (const l of lines(res.stdout).slice(1)) {
       const p = l.split(/\s+/);
       if (p.length < 6) continue;
+      parsedRows += 1;
       const mount = p[5];
       // Same AppImage exemption as disk.js: FUSE runtime mounts at
       // /tmp/.mount_* (device *.AppImage) always read 100% by design.
@@ -84,6 +102,15 @@ export const inodes = defineCheck({
       const f = inodeFinding({ mount, use, evidence: l, t, device: p[0] });
       if (f) findings.push(f);
     }
+    if (parsedRows === 0) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [skippedFinding(
+          "`df -i` returned no readable filesystem rows, so inode usage could not be checked. No clean result is claimed.",
+          "df -iP: no parseable rows",
+        )],
+      });
+    }
 
     const rootLine = lines(res.stdout).find((l) => l.split(/\s+/)[5] === "/");
     if (rootLine) {
@@ -95,6 +122,9 @@ export const inodes = defineCheck({
         if (f) findings.push(f);
       }
     }
-    return findings;
+    if (findings.length > 0) {
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    return checkOutcome("PASS", { requiredComplete: true });
   },
 });

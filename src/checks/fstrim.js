@@ -3,7 +3,7 @@ import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { pkgInstall } from "../distro.js";
-import { detectContainer } from "./shared.js";
+import { detectContainer, checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * SSD TRIM health. Without periodic TRIM an SSD slowly loses write
@@ -17,6 +17,17 @@ export const fstrim = defineCheck({
   id: "fstrim",
   title: "SSD TRIM (fstrim)",
   category: "data",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:systemd-detect-virt --container 2>/dev/null + container marker files",
+    "cmd:lsblk -dno NAME,ROTA 2>/dev/null",
+    "cmd:systemctl is-enabled fstrim.timer 2>/dev/null",
+    "cmd:systemctl is-enabled btrfs-trim.timer 2>/dev/null",
+    "cmd:grep -rl fstrim /etc/cron.d /etc/cron.daily /etc/cron.weekly /etc/cron.hourly /etc/periodic/weekly 2>/dev/null",
+    "cmd:findmnt -no OPTIONS -t ext4,xfs,btrfs,f2fs 2>/dev/null",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
@@ -33,23 +44,24 @@ export const fstrim = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("SKIPPED", { reasons: ["POLICY_SKIP"], findings });
     }
 
     // Only relevant when at least one non-rotational device exists. ROTA=1 is
     // spinning rust; ROTA=0 covers SSDs and NVMe.
     const rota = await ctx.run("lsblk -dno NAME,ROTA 2>/dev/null");
     if (!rota.ok) {
+      const reason = probeFailureReason(rota);
       findings.push(finding({
         severity: "info",
         code: "fstrim/skipped",
         title: "TRIM check skipped",
-        detail: "`lsblk` is not available, so the disk rotation type could not be determined and TRIM could not be checked.",
-        evidence: "lsblk: not found",
-        fix: `Install util-linux (${pkgInstall(ctx.dist, { fedora: "util-linux", "*": "util-linux" })}) and re-run.`,
+        detail: "The disk rotation type could not be read (`lsblk` missing or failed), so TRIM could not be checked.",
+        evidence: rota.missing ? "lsblk: not found" : `lsblk: ${reason}`,
+        fix: rota.missing ? `Install util-linux (${pkgInstall(ctx.dist, { fedora: "util-linux", "*": "util-linux" })}) and re-run.` : null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: [reason], findings });
     }
     const ssds = lines(rota.stdout).filter((l) => {
       const name = l.trim().split(/\s+/)[0];
@@ -58,7 +70,7 @@ export const fstrim = defineCheck({
       if (/^(zram|loop|ram|sr|fd)/.test(name)) return false;
       return l.trim().endsWith("0");
     });
-    if (ssds.length === 0) return findings; // HDD-only system: TRIM does not apply
+    if (ssds.length === 0) return checkOutcome("PASS", { requiredComplete: true }); // HDD-only system: TRIM does not apply
 
     // Scheduled by whatever mechanism this host actually uses: the systemd
     // timer, openSUSE's Btrfs maintenance timer, or a cron/periodic script
@@ -69,23 +81,25 @@ export const fstrim = defineCheck({
       ctx.run("systemctl is-enabled btrfs-trim.timer 2>/dev/null"),
       ctx.run("grep -rl fstrim /etc/cron.d /etc/cron.daily /etc/cron.weekly /etc/cron.hourly /etc/periodic/weekly 2>/dev/null"),
     ]);
-    const timerOn = [fstrimTimer, btrfsTimer].some((r) => r.ok && /^enabled/.test(r.stdout.trim()));
+    const enabledTimer = [["fstrim.timer", fstrimTimer], ["btrfs-trim.timer", btrfsTimer]]
+      .find(([, r]) => r.ok && /^enabled/.test(r.stdout.trim()));
+    const timerOn = !!enabledTimer;
     const cronFiles = cron.ok ? lines(cron.stdout).filter(Boolean) : [];
 
     if (timerOn || cronFiles.length > 0) {
-      const how = timerOn
-        ? `${fstrimTimer.stdout.trim() === "enabled" ? "fstrim.timer" : "btrfs-trim.timer"} is enabled`
+      const how = enabledTimer
+        ? `${enabledTimer[0]} is enabled`
         : `scheduled by ${cronFiles[0]}`;
       findings.push(finding({
         severity: "info",
         code: "fstrim/ok",
-        title: "SSD TRIM runs on a schedule",
-        detail: "Your SSDs are trimmed periodically, so deleted blocks are returned to the drive and write performance stays steady.",
+        title: "SSD TRIM is scheduled",
+        detail: `TRIM is scheduled (${how}), so deleted blocks on the covered filesystems are returned to the drive periodically and write performance stays steady.`,
         evidence: ["lsblk -dno NAME,ROTA", rota.stdout.trim(), "", how].join("\n"),
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     // …or when some mounted filesystem uses continuous discard.
@@ -94,27 +108,29 @@ export const fstrim = defineCheck({
       findings.push(finding({
         severity: "info",
         code: "fstrim/ok-discard",
-        title: "SSD TRIM runs continuously",
-        detail: "Your filesystems are mounted with the discard option, so the kernel trims the SSD continuously as files are deleted. No weekly timer needed.",
+        title: "TRIM runs continuously (discard mount)",
+        detail: "At least one mounted filesystem uses the discard option, so the kernel trims freed blocks on that filesystem continuously. Other filesystems may rely on a periodic timer; check the mounted options if not all SSDs use discard.",
         evidence: mounts.stdout.trim(),
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     const systemdAvailable = !fstrimTimer.missing;
     findings.push(finding({
       severity: "medium",
       code: "fstrim/disabled",
-      title: "SSDs are never trimmed",
-      detail: `You have ${ssds.length} solid-state device(s), but no TRIM mechanism is active: no trim timer is enabled, no cron entry runs fstrim, and no filesystem uses the discard mount option. Deleted blocks are never returned to the drive, so write performance degrades over weeks of use.`,
+      title: "No SSD TRIM schedule detected",
+      detail: `You have ${ssds.length} solid-state device(s), but no enabled fstrim.timer or btrfs-trim.timer, matching fstrim cron file, or discard mount option was found. Without TRIM, deleted blocks may not be returned to the drive promptly.`,
       evidence: ["lsblk -dno NAME,ROTA", rota.stdout.trim(), "", `fstrim.timer: ${fstrimTimer.stdout.trim() || "not found"}`].join("\n"),
       fix: systemdAvailable
         ? "Enable the weekly TRIM timer: `sudo systemctl enable --now fstrim.timer`. It runs quietly in the background once a week — nothing else to do."
         : "This system does not use systemd. Schedule a weekly trim with your init: a cron entry running `fstrim -a` (e.g. `/etc/cron.weekly/fstrim`), or the weekly service your init provides.",
       confidence: "high",
     }));
-    return findings;
+    return mounts.ok
+      ? checkOutcome("FINDINGS", { findings, requiredComplete: true })
+      : checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings });
   },
 });

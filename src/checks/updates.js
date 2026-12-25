@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { lines, plural, TIMEOUT_MS } from "../utils.js";
-import { readCache, writeCache } from "../cache.js";
+import { readCache, writeCache, cacheOptions } from "../cache.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { envValue } from "../env.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Counts pending updates using the distro's package manager.
@@ -17,18 +18,36 @@ import { envValue } from "../env.js";
  */
 const UPDATES_CACHE_MS = 30 * 60 * 1000;
 
+function cachedOutcome(ttlMs, ctx) {
+  const cached = readCache("updates", ttlMs, cacheOptions(updates, ctx));
+  return cached && typeof cached === "object" && !Array.isArray(cached) && typeof cached.state === "string"
+    ? cached
+    : null;
+}
+
 export const updates = defineCheck({
   id: "updates",
   title: "Pending updates",
   category: "updates",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:rpm-ostree upgrade --check 2>&1 (rpm-ostree images)",
+    "cmd:dnf check-update --quiet (Fedora/RHEL)",
+    "cmd:apt-get -s upgrade 2>&1 (Debian/Ubuntu) + ls /var/lib/apt/lists for the empty-index guard",
+    "cmd:zypper -q lu (openSUSE)",
+    "cmd:apk version -l '<' (Alpine)",
+    "cmd:xbps-install -un (Void)",
+    "cmd:checkupdates || pacman -Qu (Arch)",
+  ],
+  optionalSources: [],
   async run(ctx) {
-    const findings = [];
     const { pkg, id: distroId, family } = ctx.dist;
 
     const ttlMs = Number(envValue("UPDATES_TTL_MS") || UPDATES_CACHE_MS);
     const useCache = Number.isFinite(ttlMs) && ttlMs > 0;
     if (useCache) {
-      const cached = readCache("updates", ttlMs);
+      const cached = cachedOutcome(ttlMs, ctx);
       if (cached) return cached;
     }
 
@@ -69,32 +88,38 @@ export const updates = defineCheck({
     }
 
     if (!cmd) {
-      findings.push(finding({
-        severity: "info",
-        code: "updates/skipped",
-        title: "Update check skipped",
-        detail: `No update check exists for this distro family ("${distroId || "unknown"}", family "${family}").`,
-        evidence: null,
-        fix: null,
-        confidence: "medium",
-      }));
-      if (useCache) writeCache("updates", findings);
-      return findings;
+      const outcome = checkOutcome("SKIPPED", {
+        reasons: ["POLICY_SKIP"],
+        findings: [finding({
+          severity: "info",
+          code: "updates/skipped",
+          title: "Update check skipped",
+          detail: `No update check exists for this distro family ("${distroId || "unknown"}", family "${family}").`,
+          evidence: null,
+          fix: null,
+          confidence: "medium",
+        })],
+      });
+      if (useCache) writeCache("updates", outcome, cacheOptions(updates, ctx));
+      return outcome;
     }
 
     const res = await ctx.run(cmd, { timeoutMs: label === "rpm-ostree" ? TIMEOUT_MS.OSTREE : TIMEOUT_MS.PKGMGR });
     if (res.missing) {
-      findings.push(finding({
-        severity: "info",
-        code: "updates/skipped",
-        title: "Update check skipped",
-        detail: `The package manager (${label}) is not installed on this system, so pending updates could not be checked.`,
-        evidence: `${label}: not found`,
-        fix: null,
-        confidence: "high",
-      }));
-      if (useCache) writeCache("updates", findings);
-      return findings;
+      const outcome = checkOutcome("UNAVAILABLE", {
+        reasons: ["MISSING_TOOL"],
+        findings: [finding({
+          severity: "info",
+          code: "updates/skipped",
+          title: "Update check skipped",
+          detail: `The package manager (${label}) is not installed on this system, so pending updates could not be checked.`,
+          evidence: `${label}: not found`,
+          fix: null,
+          confidence: "high",
+        })],
+      });
+      if (useCache) writeCache("updates", outcome, cacheOptions(updates, ctx));
+      return outcome;
     }
     // dnf exits with 100 when updates are available (0 = up to date);
     // rpm-ostree exits 77 even on a successful check. Any other failure means
@@ -109,7 +134,11 @@ export const updates = defineCheck({
       !aptError;
     // Only cache a *successful* determination. A failed command is not
     // cached, so the next run retries instead of repeating a stale result.
-    if (!ok) return findings;
+    if (!ok) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [aptError ? "SOURCE_UNREADABLE" : probeFailureReason(res)],
+      });
+    }
 
     let count;
     if (label === "apt") {
@@ -152,19 +181,22 @@ export const updates = defineCheck({
     // fetch the index, not to do nothing.
     if (label === "apt" && count === 0) {
       const lists = await ctx.run("ls /var/lib/apt/lists 2>/dev/null");
-      const listFiles = lines(lists.stdout).filter((l) => l.trim() !== "").length;
+      const listFiles = lines(lists.stdout).filter((l) => l.trim() !== "" && !/^(partial|lock|auxfiles)$/.test(l.trim())).length;
       if (listFiles === 0) {
-        findings.push(finding({
-          severity: "info",
-          code: "updates/stale",
-          title: "Could not check for updates",
-          detail: "The package index has never been fetched on this system, so there is no way to know what updates are available. That is not the same as being up to date.",
-          evidence: "apt: /var/lib/apt/lists is empty",
-          fix: "Fetch the index with: `sudo apt update`, then run the check again.",
-          confidence: "high",
-        }));
-        if (useCache) writeCache("updates", findings);
-        return findings;
+        const outcome = checkOutcome("UNAVAILABLE", {
+          reasons: ["SOURCE_UNREADABLE"],
+          findings: [finding({
+            severity: "info",
+            code: "updates/stale",
+            title: "Could not check for updates",
+            detail: "No package index files are currently present in /var/lib/apt/lists, so available updates cannot be determined. That is not the same as being up to date.",
+            evidence: "apt: /var/lib/apt/lists has no package index files",
+            fix: "Fetch the index with: `sudo apt update`, then run the check again.",
+            confidence: "high",
+          })],
+        });
+        if (useCache) writeCache("updates", outcome, cacheOptions(updates, ctx));
+        return outcome;
       }
     }
 
@@ -175,6 +207,7 @@ export const updates = defineCheck({
     const fixCmd = label === "apt" ? "apt upgrade" : label === "pacman" ? "pacman -Syu" : label === "rpm-ostree" ? "rpm-ostree upgrade" : label === "zypper" ? zypperVerb : label === "apk" ? "apk update && apk upgrade" : label === "xbps" ? "xbps-install -Su" : "dnf upgrade";
     const rebootNote = label === "rpm-ostree" ? " Reboot to activate it." : "";
 
+    const findings = [];
     if (count === 0) {
       findings.push(finding({
         severity: "info",
@@ -200,13 +233,14 @@ export const updates = defineCheck({
         severity: "medium",
         code: "updates/pending",
         title: `${count} updates available`,
-        detail: `There are ${count} package updates waiting. A large backlog means security fixes are also pending.`,
+        detail: `There are ${count} package updates waiting. A large backlog may include security fixes that are not active yet.`,
         evidence: `${label}: ${count} pending`,
         fix: `Apply them with: \`sudo ${fixCmd}\`${rebootNote}`,
         confidence: "high",
       }));
     }
-    if (useCache) writeCache("updates", findings);
-    return findings;
+    const outcome = checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    if (useCache) writeCache("updates", outcome, cacheOptions(updates, ctx));
+    return outcome;
   },
 });

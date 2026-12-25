@@ -16,6 +16,7 @@
  */
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /** Bit → meaning, from include/linux/panic.h (TAINT_*). */
 const FLAGS = [
@@ -60,23 +61,39 @@ export const kernel = defineCheck({
   id: "kernel",
   title: "Kernel taint flags",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: ["file:/proc/sys/kernel/tainted"],
+  optionalSources: [],
   async run(ctx) {
     const res = await ctx.run("cat /proc/sys/kernel/tainted 2>/dev/null");
-    if (!res.ok) return [];
+    if (!res.ok) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(res)] });
+    }
     const raw = String(res.stdout).trim();
-    if (!/^\d+$/.test(raw)) return [];
+    if (!/^\d+$/.test(raw)) {
+      return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
+    }
     const value = Number(raw);
-    if (value === 0) return [];
+    if (value === 0) {
+      return checkOutcome("PASS", { requiredComplete: true });
+    }
 
     const reasons = decodeTaint(value);
-    return [finding({
-      severity: "info",
-      code: "kernel/tainted",
-      title: `Kernel is tainted (${reasons.length} flag${reasons.length === 1 ? "" : "s"})`,
-      detail: `The running kernel has set ${reasons.length === 1 ? "a taint flag" : "taint flags"}: ${reasons.join(", ")}. Taint does not mean the kernel is broken — it means this is not a clean upstream build, and a bug report to the kernel developers will usually be closed unless the problem reproduces without these. Your distribution still supports the kernel.`,
-      evidence: `tainted=${value}\n${reasons.join("\n")}`,
-      fix: null,
-      confidence: "high",
-    })];
+    const faultTaint = reasons.some((r) => /machine check exception|bad page|kernel oops|kernel warning|soft lockup/i.test(r));
+    return checkOutcome("FINDINGS", {
+      requiredComplete: true,
+      findings: [finding({
+        severity: "info",
+        code: "kernel/tainted",
+        title: `Kernel is tainted (${reasons.length} flag${reasons.length === 1 ? "" : "s"})`,
+        detail: faultTaint
+          ? `The running kernel has fault-related taint flags: ${reasons.join(", ")}. These can indicate a real kernel or hardware fault — review the hardware, crash and kernel-log checks rather than dismissing them as cosmetic taint.`
+          : `The running kernel has non-fault taint flags: ${reasons.join(", ")}. This usually means a proprietary, out-of-tree, force-loaded or unsigned module, not necessarily a broken kernel; upstream bug reports may ask you to reproduce without them.`,
+        evidence: `tainted=${value}\n${reasons.join("\n")}`,
+        fix: null,
+        confidence: "high",
+      })],
+    });
   },
 });

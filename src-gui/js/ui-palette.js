@@ -16,7 +16,8 @@ function isPaletteOpen() {
 function paletteCommands() {
   const cmds = [];
   for (const v of VIEWS) {
-    const label = v.charAt(0).toUpperCase() + v.slice(1);
+    const label = (typeof VIEW_LABELS !== "undefined" && VIEW_LABELS[v]) ||
+      (v.charAt(0).toUpperCase() + v.slice(1));
     cmds.push({ group: "Views", label, hint: "Open", run: () => switchView(v) });
   }
   cmds.push({ group: "Actions", label: "Re-run checks", run: () => $("#rerun")?.click() });
@@ -25,7 +26,11 @@ function paletteCommands() {
   cmds.push({ group: "Actions", label: "Collapse all findings", run: () => setAllOpen(false) });
   cmds.push({ group: "Actions", label: "Toggle compact density", run: () => $("#densitybtn")?.click() });
   cmds.push({ group: "Actions", label: "Open the all-checks matrix", run: () => $("#checksmatrixbtn")?.click() });
-  cmds.push({ group: "Actions", label: "Edit thresholds", run: () => $("#threshbtn")?.click() });
+  cmds.push({ group: "Actions", label: "Edit thresholds", run: () => {
+    const full = $("#overview-full-report");
+    if (full) full.open = true;
+    $("#threshbtn")?.click();
+  } });
   cmds.push({ group: "Actions", label: "Export report", run: () => $("#export-trigger")?.click() });
   cmds.push({ group: "Actions", label: "Check for updates", run: () => manualUpdateCheck() });
   cmds.push({ group: "Settings", label: (autoUpdateEnabled() ? "\u2713 " : "") + "Check for updates automatically", run: () => toggleAutoUpdateCheck() });
@@ -45,6 +50,8 @@ function paletteCommands() {
 
 function jumpToFinding(f) {
   switchView("overview");
+  const full = $("#overview-full-report");
+  if (full) full.open = true;
   const el = [...document.querySelectorAll("#report .card")].find((c) => (c.dataset.code || "") === (f.code || ""));
   if (!el) return;
   el.setAttribute("open", "");

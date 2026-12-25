@@ -50,13 +50,21 @@ async function computeProfile(exec) {
   );
   const hasBattery = types.some(({ type }) => type.ok && type.stdout.trim() === "Battery");
 
-  // Find a session whose SEAT is a seatN token (see SESSION_PROBE).
+  // Find a session whose SEAT is a seatN token (see SESSION_PROBE). The probe
+  // is a shell pipeline ending in cut, so a missing loginctl can still exit 0
+  // with empty output; confirm with the raw loginctl command before concluding
+  // the machine is a headless server.
   const session = await exec(SESSION_PROBE);
   const hasSession = session.ok && session.stdout.trim() !== "";
+  let confirmedHeadless = false;
+  if (session.ok && !hasSession) {
+    const rawSessions = await exec("loginctl list-sessions --no-legend 2>/dev/null");
+    confirmedHeadless = rawSessions.ok && String(rawSessions.stdout || "").trim() === "";
+  }
 
   let kind = "desktop";
   if (hasBattery) kind = "laptop";
-  else if (session.ok && !hasSession) kind = "server"; // loginctl present, confirmed headless
+  else if (confirmedHeadless) kind = "server";
 
   return { kind, hasBattery, hasSession };
 }

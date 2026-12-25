@@ -2,7 +2,7 @@
 import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { detectFirewall } from "./shared.js";
+import { detectFirewall, checkOutcome, probeFailureReason } from "./shared.js";
 import { pkgInstall, svcCmd } from "../distro.js";
 
 /**
@@ -34,6 +34,14 @@ export const ports = defineCheck({
   title: "Exposed network services",
   category: "security",
   appliesTo: ["server"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:ss -tlnH 2>/dev/null",
+    "cmd:systemctl is-active firewalld|ufw|nftables 2>/dev/null (when a risky service listens on a non-loopback address)",
+    "cmd:command -v nft 2>/dev/null + nft list ruleset 2>/dev/null (when a risky service listens on a non-loopback address)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
@@ -48,9 +56,9 @@ export const ports = defineCheck({
         fix: `Install iproute2 (${pkgInstall(ctx.dist, { fedora: "iproute", "*": "iproute2" })}) and re-run.`,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
     }
-    if (!ss.ok) return findings;
+    if (!ss.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(ss)] });
 
     let listening = 0;
     const exposed = [];
@@ -73,13 +81,14 @@ export const ports = defineCheck({
           severity: "info",
           code: "ports/ok",
           title: "No risky services exposed",
-          detail: `${listening} listening TCP socket${listening > 1 ? "s" : ""} checked — none of the commonly-abused service ports is reachable from outside this machine.`,
+          detail: `${listening} listening TCP socket${listening > 1 ? "s" : ""} checked — none of the commonly-abused service ports is bound to a non-loopback address.`,
           evidence: `${listening} listening sockets, 0 risky exposed`,
           fix: null,
           confidence: "high",
         }));
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
-      return findings;
+      return checkOutcome("PASS", { requiredComplete: true });
     }
 
     const fw = await detectFirewall(ctx);
@@ -88,13 +97,13 @@ export const ports = defineCheck({
       findings.push(finding({
         severity: "info",
         code: "ports/ok",
-        title: "Risky services are firewalled",
-        detail: `These services listen on non-loopback interfaces but a firewall is active, so exposure is controlled: ${exposed.map((e) => `${e.svc} :${e.port}`).join(", ")}. Verify the firewall rules actually restrict them if this machine faces the internet.`,
+        title: "Risky services listening — firewall coverage not verified",
+        detail: `These services listen on non-loopback interfaces and a firewall service or ruleset is active, but whether it restricts these ports was not verified: ${exposed.map((e) => `${e.svc} :${e.port}`).join(", ")}. Confirm the firewall rules if this machine faces the internet.`,
         evidence: exposed.map((e) => `${e.svc}\t:${e.port}\t${e.addr}`).join("\n"),
         fix: null,
         confidence: "medium",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     if (!fw.determined) {
@@ -104,12 +113,12 @@ export const ports = defineCheck({
         severity: "medium",
         code: "ports/exposed-risky",
         title: `${exposed.length} risky service${exposed.length > 1 ? "s" : ""} exposed — firewall status unknown`,
-        detail: `These services accept connections from outside this machine: ${exposed.map((e) => `${e.svc} on :${e.port} (${e.addr})`).join(", ")}. The firewall state could not be read without root, so exposure may or may not be restricted. Re-run with \`sudo linvisor\` to confirm.`,
+        detail: `These services listen on non-loopback addresses: ${exposed.map((e) => `${e.svc} on :${e.port} (${e.addr})`).join(", ")}. The firewall state could not be determined (${fw.evidence}), so exposure may or may not be restricted. Re-run with sufficient permissions (often root) to confirm.`,
         evidence: exposed.map((e) => `${e.svc}\t:${e.port}\t${e.addr}`).join("\n"),
         fix: "Bind each service to 127.0.0.1 in its own config, or re-run with `sudo linvisor` to verify the firewall rules.",
         confidence: "medium",
       }));
-      return findings;
+      return checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings });
     }
 
     findings.push(finding({
@@ -123,6 +132,6 @@ export const ports = defineCheck({
         : "Bind each service to 127.0.0.1 in its own config, or set up a firewall (`awall` on Alpine, `nftables` anywhere) and allow only what you need.",
       confidence: "medium",
     }));
-    return findings;
+    return checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

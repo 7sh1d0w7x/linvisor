@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { lines, plural, TIMEOUT_MS } from "../utils.js";
-import { readCache, writeCache } from "../cache.js";
+import { readCache, writeCache, cacheOptions } from "../cache.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { envValue } from "../env.js";
+import { checkOutcome, probeFailureReason, chooseFailureReason } from "./shared.js";
 
 const FLATPAK_CACHE_MS = 30 * 60 * 1000;
+
+function cachedOutcome(ttlMs, ctx) {
+  const cached = readCache("flatpak", ttlMs, cacheOptions(flatpak, ctx));
+  return cached && typeof cached === "object" && !Array.isArray(cached) && typeof cached.state === "string"
+    ? cached
+    : null;
+}
 
 /**
  * Counts pending Flatpak app updates. `flatpak remote-ls --updates` only reads
@@ -17,12 +25,20 @@ export const flatpak = defineCheck({
   id: "flatpak",
   title: "Flatpak app updates",
   category: "updates",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:flatpak remote-ls --updates --columns=application,version 2>/dev/null (absence = flatpak not installed)",
+  ],
+  optionalSources: [
+    "cmd:flatpak remote-ls --updates 2>/dev/null (legacy fallback for older flatpak)",
+  ],
   async run(ctx) {
     const ttlMs = Number(envValue("UPDATES_TTL_MS") || FLATPAK_CACHE_MS);
     const isTest = process.argv.includes("--test") || process.env.NODE_ENV === "test" || !!process.env.VITEST || !!process.env.NODE_TEST_CONTEXT;
     const useCache = Number.isFinite(ttlMs) && ttlMs > 0 && !isTest;
     if (useCache) {
-      const cached = readCache("flatpak", ttlMs);
+      const cached = cachedOutcome(ttlMs, ctx);
       if (cached) return cached;
     }
     const findings = [];
@@ -31,7 +47,9 @@ export const flatpak = defineCheck({
     if (res.missing) {
       // The flatpak command is not installed: this machine does not use
       // Flatpak, so there is nothing to report (not a "healthy" claim).
-      return findings;
+      const outcome = checkOutcome("PASS", { requiredComplete: true });
+      if (useCache) writeCache("flatpak", outcome, cacheOptions(flatpak, ctx));
+      return outcome;
     }
 
     // `--columns=application,version` prints one app per line, no header and no
@@ -40,6 +58,7 @@ export const flatpak = defineCheck({
     // "/" therefore read zero on a machine with pending updates: it reported
     // "Flatpak apps are up to date" while four updates were waiting.
     let count = null;
+    let legacy = null;
     if (res.ok) {
       count = lines(res.stdout).filter((l) => l.trim() !== "").length;
     } else {
@@ -47,7 +66,7 @@ export const flatpak = defineCheck({
       // Only a successful fallback is evidence. A failed fallback must not
       // become "0 updates" — that was a false healthy on permission errors,
       // missing metadata and a broken remote.
-      const legacy = await ctx.run("flatpak remote-ls --updates 2>/dev/null", { timeoutMs: TIMEOUT_MS.DAEMON });
+      legacy = await ctx.run("flatpak remote-ls --updates 2>/dev/null", { timeoutMs: TIMEOUT_MS.DAEMON });
       if (legacy.ok) {
         count = lines(legacy.stdout).filter(
           (l) => l.trim() !== "" && !/^\s*(?:name|application id)\b/i.test(l) && l.trim().split(/\s+/).length >= 2,
@@ -65,7 +84,11 @@ export const flatpak = defineCheck({
         fix: "Run `flatpak remote-ls --updates` manually to see the error; refresh metadata with `flatpak update --appstream` if it is stale.",
         confidence: "medium",
       }));
-      return findings; // do not cache an unknown result
+      // do not cache an unknown result
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [chooseFailureReason([res, ...(legacy ? [legacy] : [])])],
+        findings,
+      });
     }
 
     // Unused runtimes are deliberately NOT reported. flatpak's CLI exposes no
@@ -106,14 +129,15 @@ export const flatpak = defineCheck({
         severity: "medium",
         code: "flatpak/pending",
         title: `${count} Flatpak updates available`,
-        detail: `There are ${count} Flatpak app updates waiting. A large backlog means security fixes are also pending.`,
+        detail: `There are ${count} Flatpak app updates waiting. A large backlog may include security fixes that are not active yet.`,
         evidence: `flatpak: ${count} pending`,
         fix: "Apply them with: `flatpak update`",
         confidence: "high",
       }));
     }
 
-    if (useCache) writeCache("flatpak", findings);
-    return findings;
+    const outcome = checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    if (useCache) writeCache("flatpak", outcome, cacheOptions(flatpak, ctx));
+    return outcome;
   },
 });

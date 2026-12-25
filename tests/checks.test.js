@@ -48,6 +48,7 @@ import { parseSize } from "../src/utils.js";
 import { countBySeverity } from "../src/report.js";
 import { detectDistro } from "../src/distro.js";
 import { loadThresholds } from "../src/thresholds.js";
+import { SESSION_PROBE } from "../src/profile.js";
 
 // The updates check caches its result; the existing tests exercise the
 // command parsing, so disable the cache for this file's default env. The
@@ -92,12 +93,14 @@ function stubCtx(map, osRelease = { id: "bazzite", id_like: "fedora" }) {
   };
 }
 
+const findingsOf = (r) => Array.isArray(r) ? r : (r && Array.isArray(r.findings) ? r.findings : []);
+
 test("memory: flags low available memory as high severity", async () => {
   const ctx = stubCtx({
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 12884901888   500000000    500000000  4718592000   1500000000\nSwap:   8267812045 2362232012 5905580033`,
     "swapon --show --bytes": `NAME      TYPE      SIZE      USED      PRIO\n/dev/zram0 partition 8267812045 2362232012  100`,
   });
-  const findings = await memory.run(ctx);
+  const findings = findingsOf(await memory.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "high");
   assert.match(findings[0].title, /low on usable memory/i);
@@ -109,7 +112,7 @@ test("memory: healthy system produces no finding", async () => {
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360  4000000000 1000000000  300000000  7000000000  11000000000\nSwap:   8267812045         0 8267812045`,
     "swapon --show --bytes": "",
   });
-  const findings = await memory.run(ctx);
+  const findings = findingsOf(await memory.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -120,7 +123,7 @@ test("memory: configurable thresholds are honored", async () => {
   });
   // 11/16 GB available ≈ 0.68 — normally fine; a raised warn ratio flags it.
   ctx.thresholds = { ...ctx.thresholds, memWarnRatio: 0.7 };
-  const findings = await memory.run(ctx);
+  const findings = findingsOf(await memory.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
 });
@@ -130,7 +133,7 @@ test("memory: zram swap is described as compressed RAM, not as disk swap", async
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 12884901888   500000000    500000000  4718592000   1500000000\nSwap:   8267812045 2362232012 5905580033`,
     "swapon --show --bytes": `NAME      TYPE      SIZE      USED      PRIO\n/dev/zram0 partition 8267812045 2362232012  100`,
   });
-  const f = (await memory.run(ctx)).find((x) => x.code === "memory/low");
+  const f = findingsOf(await memory.run(ctx)).find((x) => x.code === "memory/low");
   assert.ok(f, "expected the memory/low finding");
   assert.match(f.detail, /compressed zram swap/);
   assert.doesNotMatch(f.detail, /pushed to swap/, "zram is not disk I/O");
@@ -141,7 +144,7 @@ test("memory: swap on a real block device is still described as swapping", async
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 12884901888   500000000    500000000  4718592000   1500000000\nSwap:   8267812045 2362232012 5905580033`,
     "swapon --show --bytes": `NAME      TYPE      SIZE      USED      PRIO\n/dev/sda2 partition 8267812045 2362232012  100`,
   });
-  const f = (await memory.run(ctx)).find((x) => x.code === "memory/low");
+  const f = findingsOf(await memory.run(ctx)).find((x) => x.code === "memory/low");
   assert.match(f.detail, /pushed to swap/);
 });
 
@@ -150,7 +153,7 @@ test("load: high load without PSI is reported without naming a cause", async () 
     "cat /proc/loadavg": "8.50 6.00 4.00 2/300 1234",
     nproc: "4",
   });
-  const findings = await load.run(ctx);
+  const findings = findingsOf(await load.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "load/overloaded");
   assert.equal(findings[0].severity, "high");
@@ -168,7 +171,7 @@ test("load: I/O PSI is not called CPU overload", async () => {
     "cat /proc/pressure/io 2>/dev/null": "some avg10=45.00 avg60=20.00 avg300=10.00 total=1\nfull avg10=30.00 avg60=10.00 avg300=5.00 total=1\n",
     "cat /proc/pressure/memory 2>/dev/null": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
   });
-  const f = (await load.run(ctx))[0];
+  const f = findingsOf(await load.run(ctx))[0];
   assert.equal(f.code, "load/overloaded");
   assert.match(f.title, /I\/O wait/i);
   assert.doesNotMatch(f.title, /CPU is overloaded/i);
@@ -184,7 +187,7 @@ test("load: CPU PSI is the only case that says CPU is overloaded", async () => {
     "cat /proc/pressure/io 2>/dev/null": "some avg10=1.00 avg60=1.00 avg300=1.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
     "cat /proc/pressure/memory 2>/dev/null": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
   });
-  const f = (await load.run(ctx))[0];
+  const f = findingsOf(await load.run(ctx))[0];
   assert.equal(f.code, "load/overloaded");
   assert.match(f.title, /CPU is overloaded/i);
   assert.match(f.detail, /CPU pressure/i);
@@ -198,7 +201,7 @@ test("load: mixed pressure names more than one resource", async () => {
     "cat /proc/pressure/io 2>/dev/null": "some avg10=30.00 avg60=20.00 avg300=10.00 total=1\nfull avg10=20.00 avg60=10.00 avg300=5.00 total=1\n",
     "cat /proc/pressure/memory 2>/dev/null": "some avg10=10.00 avg60=5.00 avg300=2.00 total=1\nfull avg10=5.00 avg60=2.00 avg300=1.00 total=1\n",
   });
-  const f = (await load.run(ctx))[0];
+  const f = findingsOf(await load.run(ctx))[0];
   assert.equal(f.code, "load/overloaded");
   assert.match(f.title, /mixed pressure/i);
   assert.match(f.detail, /more than one resource/i);
@@ -212,7 +215,7 @@ test("load: high load with no PSI stall is informational", async () => {
     "cat /proc/pressure/io 2>/dev/null": "some avg10=1.00 avg60=1.00 avg300=1.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
     "cat /proc/pressure/memory 2>/dev/null": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
   });
-  const f = (await load.run(ctx))[0];
+  const f = findingsOf(await load.run(ctx))[0];
   assert.equal(f.code, "load/busy");
   assert.equal(f.severity, "info");
   assert.match(f.title, /no stall/i);
@@ -224,7 +227,7 @@ test("load: partial PSI is not enough to rule out I/O or memory", async () => {
     nproc: "4",
     "cat /proc/pressure/cpu 2>/dev/null": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\n",
   });
-  const f = (await load.run(ctx))[0];
+  const f = findingsOf(await load.run(ctx))[0];
   assert.equal(f.code, "load/overloaded");
   assert.match(f.title, /System load is high/i);
   assert.equal(f.confidence, "medium");
@@ -234,7 +237,7 @@ test("disk: composefs (immutable) root is NOT reported as full", async () => {
   const ctx = stubCtx({
     "df -P -B1 --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2": `Filesystem     1024-blocks        Used   Available Capacity Mounted on\ncomposefs      60000000    60000000          0    100% /\n/dev/sda3     957000000000 350000000000 600000000000   37% /var/home`,
   });
-  const findings = await disk.run(ctx);
+  const findings = findingsOf(await disk.run(ctx));
   assert.equal(findings.length, 0, "a full composefs root must be ignored");
 });
 
@@ -242,7 +245,7 @@ test("disk: AppImage runtime mounts (always 100% by design) are NOT reported as 
   const ctx = stubCtx({
     "df -P -B1 --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2": `Filesystem     1024-blocks        Used   Available Capacity Mounted on\nLinux.Doctor_0.3.5_amd64.AppImage     79822848     79822848            0    100% /tmp/.mount_Linux.icbcpE\n/dev/sda3     957000000000 350000000000 600000000000   37% /var/home`,
   });
-  const findings = await disk.run(ctx);
+  const findings = findingsOf(await disk.run(ctx));
   assert.equal(findings.length, 0, "a 100% AppImage FUSE mount is a fixed-size image, not a filling disk");
 });
 
@@ -250,7 +253,7 @@ test("inodes: AppImage runtime mounts are NOT reported as inode-exhausted", asyn
   const ctx = stubCtx({
     "df -iP --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2": `Filesystem     Inodes IUsed IFree IUse% Mounted on\nLinux.Doctor_0.3.5_amd64.AppImage     100 100 0 100% /tmp/.mount_Linux.icbcpE\n/dev/sda3     1000000 100000 900000   10% /var/home`,
   });
-  const findings = await inodes.run(ctx);
+  const findings = findingsOf(await inodes.run(ctx));
   assert.equal(findings.length, 0, "same AppImage exemption as the disk check");
 });
 
@@ -259,7 +262,7 @@ test("disk: configurable thresholds are honored", async () => {
     "df -P -B1 --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2": `Filesystem     1024-blocks        Used   Available Capacity Mounted on\n/dev/sda1     100000000000  85000000000  15000000000    85% /data\n`,
   });
   ctx.thresholds = { ...ctx.thresholds, diskFullPct: 80 };
-  const findings = await disk.run(ctx);
+  const findings = findingsOf(await disk.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "high");
   assert.match(findings[0].title, /nearly full/);
@@ -269,7 +272,7 @@ test("disk: a real partition at 95% is reported as high", async () => {
   const ctx = stubCtx({
     "df -P -B1 --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2": `Filesystem     1024-blocks        Used   Available Capacity Mounted on\n/dev/sda1     100000000000  95000000000   5000000000    95% /data`,
   });
-  const findings = await disk.run(ctx);
+  const findings = findingsOf(await disk.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "high");
   assert.match(findings[0].title, /nearly full/i);
@@ -279,17 +282,26 @@ test("disk: two mounts on the same device (btrfs subvolumes) share one dedupeKey
   const ctx = stubCtx({
     "df -P -B1 --exclude-type=tmpfs --exclude-type=devtmpfs --exclude-type=squashfs --exclude-type=overlay --exclude-type=proc --exclude-type=sysfs --exclude-type=cgroup2": `Filesystem     1024-blocks        Used   Available Capacity Mounted on\n/dev/sda2     100000000000  95000000000   5000000000    95% /\n/dev/sda2     100000000000  95000000000   5000000000    95% /home`,
   });
-  const findings = await disk.run(ctx);
+  const findings = findingsOf(await disk.run(ctx));
   assert.equal(findings.length, 2, "both mounts are reported...");
   assert.ok(findings.every((f) => f.dedupeKey === "disk:/dev/sda2"), "same device → same dedupeKey, so dedupe collapses them into one");
 });
 
-test("services: system-scope failures are high severity", async () => {
-  const ctx = stubCtx({
-    "systemctl --failed --no-legend --plain": `NetworkManager.service loaded failed failed`,
+function servicesCtx(overrides = {}) {
+  return stubCtx({
+    "systemctl --failed --no-legend --plain": "",
     "systemctl --user --failed --no-legend --plain": "",
+    "systemctl list-units --type=service --no-legend --plain": "",
+    ...overrides,
   });
-  const findings = await services.run(ctx);
+}
+
+test("services: system-scope failures are high severity", async () => {
+  const ctx = servicesCtx({
+    "systemctl --failed --no-legend --plain": `NetworkManager.service loaded failed failed`,
+  });
+  const { state, findings } = await services.run(ctx);
+  assert.equal(state, "FINDINGS");
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "high");
   assert.equal(findings[0].code, "services/failed");
@@ -298,26 +310,20 @@ test("services: system-scope failures are high severity", async () => {
 });
 
 test("services: only user-scope failures are medium, not high", async () => {
-  const ctx = stubCtx({
-    "systemctl --failed --no-legend --plain": "",
+  const ctx = servicesCtx({
     "systemctl --user --failed --no-legend --plain": `bitwarden.service loaded failed failed\npicom.service loaded failed failed\nclamav.service loaded failed failed\ncustom-thing.service loaded failed failed\napp.service loaded failed failed`,
   });
-  const findings = await services.run(ctx);
+  const { findings } = await services.run(ctx);
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
-  assert.match(findings[0].title, /5 services failed to start/);
+  assert.match(findings[0].title, /5 units failed/);
 });
 
 test("services: a failed system unit is not answered by --user", async () => {
-  // The old text offered `systemctl --user status` in parentheses for every
-  // systemd system, including when the failed unit was a system one — a command
-  // that cannot show that unit at all. The log is also the step that actually
-  // explains the failure, and it was missing.
-  const ctx = stubCtx({
+  const ctx = servicesCtx({
     "systemctl --failed --no-legend --plain": `fwupd-refresh.service loaded failed failed`,
-    "systemctl --user --failed --no-legend --plain": "",
   });
-  const findings = await services.run(ctx);
+  const { findings } = await services.run(ctx);
   assert.equal(findings.length, 1);
   assert.match(findings[0].fix, /journalctl -u fwupd-refresh\.service -b/, "the log is the first step");
   assert.match(findings[0].fix, /systemctl status fwupd-refresh\.service/);
@@ -326,49 +332,38 @@ test("services: a failed system unit is not answered by --user", async () => {
 });
 
 test("services: a failed user unit gets the --user commands", async () => {
-  const ctx = stubCtx({
-    "systemctl --failed --no-legend --plain": "",
+  const ctx = servicesCtx({
     "systemctl --user --failed --no-legend --plain": `bitwarden.service loaded failed failed`,
   });
-  const findings = await services.run(ctx);
+  const { findings } = await services.run(ctx);
   assert.equal(findings.length, 1);
   assert.match(findings[0].fix, /systemctl --user status bitwarden\.service/);
   assert.match(findings[0].fix, /journalctl --user -u bitwarden\.service -b/);
 });
 
 test("services: the detail does not guess a cause from the state alone", async () => {
-  // "usually means a broken package, a bad configuration, or a hook that
-  // errored" was wrong for the common case — a timer that failed once on a
-  // network error — and it read as a verdict. The state is a fact; the log is
-  // where the cause is.
-  const ctx = stubCtx({
+  const ctx = servicesCtx({
     "systemctl --failed --no-legend --plain": `fwupd-refresh.service loaded failed failed`,
-    "systemctl --user --failed --no-legend --plain": "",
   });
-  const findings = await services.run(ctx);
+  const { findings } = await services.run(ctx);
   assert.doesNotMatch(findings[0].detail, /broken package|bad configuration/i);
   assert.match(findings[0].detail, /fact, not a diagnosis/i);
 });
 
 test("services: one failed unit is described in the singular", async () => {
-  // "These 1 service are in a failed state" was the first sentence a user read.
-  const ctx = stubCtx({
+  const ctx = servicesCtx({
     "systemctl --failed --no-legend --plain": `fwupd-refresh.service loaded failed failed`,
-    "systemctl --user --failed --no-legend --plain": "",
   });
-  const findings = await services.run(ctx);
-  assert.match(findings[0].detail, /^This service is in a failed state: fwupd-refresh\.service \(system\)\./);
-  assert.doesNotMatch(findings[0].detail, /These 1 service/);
+  const { findings } = await services.run(ctx);
+  assert.match(findings[0].detail, /^This unit is in a failed state: fwupd-refresh\.service \(system\)\./);
+  assert.doesNotMatch(findings[0].detail, /These 1 unit/);
 });
 
 test("services: clearing a user unit's mark does not ask for sudo", async () => {
-  // Same trap as the status command: the user manager owns user units, and
-  // `sudo systemctl reset-failed` would not reach one.
-  const ctx = stubCtx({
-    "systemctl --failed --no-legend --plain": "",
+  const ctx = servicesCtx({
     "systemctl --user --failed --no-legend --plain": `bitwarden.service loaded failed failed`,
   });
-  const findings = await services.run(ctx);
+  const { findings } = await services.run(ctx);
   assert.match(findings[0].fix, /`systemctl --user reset-failed bitwarden\.service`/);
   assert.doesNotMatch(findings[0].fix, /sudo systemctl reset-failed/);
 });
@@ -388,7 +383,7 @@ test("timers: a timer whose start condition is unmet is not a broken schedule", 
     "systemctl is-enabled dnf-makecache.timer 2>/dev/null": "enabled\n",
     "systemctl show dnf-makecache.timer -p ConditionResult --value 2>/dev/null": "no\n",
   });
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.ok(
     !findings.some((f) => f.code === "timers/broken"),
     `a timer that cannot run is not broken: ${JSON.stringify(findings.map((f) => f.code))}`
@@ -406,7 +401,7 @@ test("timers: an enabled timer with no condition problem is still broken", async
     "systemctl is-enabled backup.timer 2>/dev/null": "enabled\n",
     "systemctl show backup.timer -p ConditionResult --value 2>/dev/null": "yes\n",
   });
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.ok(findings.some((f) => f.code === "timers/broken"), "keep the real signal");
 });
 
@@ -417,7 +412,7 @@ test("network: no iproute2 is a skip, not 'no default route'", async () => {
   // reported a medium "No default network route" on a machine with a perfectly
   // good route.
   const ctx = stubCtx({}); // nothing stubbed: `command -v ip` finds nothing
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   assert.equal(findings.length, 1, `expected one skip finding: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "network/skipped");
   assert.ok(!findings.some((f) => f.code === "network/no-route"), "a missing tool is not a missing route");
@@ -432,7 +427,7 @@ test("load: inside a container the check is skipped, not called overloaded", asy
     "cat /proc/loadavg": "6.00 5.50 5.00 1/200 4242\n",
     "nproc": "2\n",
   });
-  const findings = await load.run(ctx);
+  const findings = findingsOf(await load.run(ctx));
   assert.ok(findings.some((f) => f.code === "load/skipped"), `expected a skip: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.ok(!findings.some((f) => f.code === "load/overloaded"), "the host's load is not this container's");
 });
@@ -442,7 +437,7 @@ test("load: a real host with a high load is still reported", async () => {
     "cat /proc/loadavg": "6.00 5.50 5.00 1/200 4242\n",
     "nproc": "2\n",
   });
-  const findings = await load.run(ctx);
+  const findings = findingsOf(await load.run(ctx));
   assert.ok(findings.some((f) => f.code === "load/overloaded"), "keep the real signal");
 });
 
@@ -456,7 +451,7 @@ test("processes: a missing ps is an explicit skip, not 'no consumers'", async ()
     thresholds: {},
     run: async (cmd) => (cmd.startsWith("ps ") ? { ok: false, code: 127, stdout: "", stderr: "", missing: true } : { ok: false, code: 1, stdout: "", stderr: "" }),
   };
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   assert.equal(findings.length, 1, `expected one skip: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "processes/skipped");
   assert.match(findings[0].fix, /procps/);
@@ -464,7 +459,7 @@ test("processes: a missing ps is an explicit skip, not 'no consumers'", async ()
 
 test("certs: a missing openssl is an explicit skip", async () => {
   const ctx = stubCtx({});
-  const findings = await certs.run(ctx);
+  const findings = findingsOf(await certs.run(ctx));
   assert.equal(findings.length, 1, `expected one skip: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "certs/skipped");
   assert.match(findings[0].fix, /openssl/);
@@ -480,7 +475,7 @@ test("ports: a missing ss is an explicit skip", async () => {
     thresholds: {},
     run: async (cmd) => (cmd.startsWith("ss ") ? { ok: false, code: 127, stdout: "", stderr: "", missing: true } : { ok: false, code: 1, stdout: "", stderr: "" }),
   };
-  const findings = await ports.run(ctx);
+  const findings = findingsOf(await ports.run(ctx));
   assert.equal(findings.length, 1, `expected one skip: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "ports/skipped");
   assert.match(findings[0].fix, /iproute2/);
@@ -493,7 +488,7 @@ test("memory: a missing free is an explicit skip (the .missing flag now fires)",
     thresholds: {},
     run: async (cmd) => (cmd.startsWith("free ") ? { ok: false, code: 127, stdout: "", stderr: "", missing: true } : { ok: false, code: 1, stdout: "", stderr: "" }),
   };
-  const findings = await memory.run(ctx);
+  const findings = findingsOf(await memory.run(ctx));
   assert.equal(findings.length, 1, `expected one skip: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "memory/skipped");
 });
@@ -506,20 +501,20 @@ test("memory: a container is an explicit skip, not the host's RAM", async () => 
     "test -f /.dockerenv -o -f /run/.containerenv && echo container 2>/dev/null": "container\n",
     "free -b": "Mem: 16106127360 1000 2000 0 3000 14000000000\n",
   });
-  const findings = await memory.run(ctx);
+  const findings = findingsOf(await memory.run(ctx));
   assert.equal(findings[0].code, "memory/skipped", `expected a container skip: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.match(findings[0].title, /container/i);
 });
 
 test("zram: a container is an explicit skip, not the host's swap", async () => {
   const ctx = stubCtx({ "test -f /.dockerenv -o -f /run/.containerenv && echo container 2>/dev/null": "container\n" });
-  const findings = await zram.run(ctx);
+  const findings = findingsOf(await zram.run(ctx));
   assert.equal(findings[0].code, "zram/skipped", `expected a container skip: ${JSON.stringify(findings.map((f) => f.code))}`);
 });
 
 test("fstrim: a container is an explicit skip, not the host's disks", async () => {
   const ctx = stubCtx({ "test -f /.dockerenv -o -f /run/.containerenv && echo container 2>/dev/null": "container\n" });
-  const findings = await fstrim.run(ctx);
+  const findings = findingsOf(await fstrim.run(ctx));
   assert.equal(findings[0].code, "fstrim/skipped", `expected a container skip: ${JSON.stringify(findings.map((f) => f.code))}`);
 });
 
@@ -531,19 +526,21 @@ test("reboot: a container is an explicit skip, not 'no reboot needed'", async ()
     "test -f /.dockerenv -o -f /run/.containerenv && echo container 2>/dev/null": "container\n",
     "uname -r 2>/dev/null": "6.12.0\n",
   }, { id: "alpine", id_like: "" });
-  const findings = await reboot.run(ctx);
+  const findings = findingsOf(await reboot.run(ctx));
   assert.equal(findings[0].code, "reboot/skipped", `expected a container skip: ${JSON.stringify(findings.map((f) => f.code))}`);
 });
 
-test("reboot: no readable kernel list is silence, not 'no reboot needed'", async () => {
+test("reboot: no readable kernel list is UNAVAILABLE, not 'no reboot needed'", async () => {
   const ctx = stubCtx({ "uname -r 2>/dev/null": "6.12.0\n" }, { id: "debian", id_like: "" });
-  assert.deepEqual(await reboot.run(ctx), [], "cannot compare kernels → say nothing");
+  const out = await reboot.run(ctx);
+  assert.equal(out.state, "UNAVAILABLE");
+  assert.deepEqual(out.findings, [], "cannot compare kernels → no findings, no clean claim");
 });
 test("journal: known noise is filtered into an informational finding", async () => {
   const ctx = stubCtx({
     "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": `Aug 15 14:32:47 bazzite systemd-udevd[465]: /usr/lib/udev/rules.d/50-udev-default.rules:105 Failed to resolve group 'disk', ignoring: Unknown group\nAug 15 14:33:01 bazzite setroubleshoot[1807]: SELinux is preventing bootupctl from read access on the directory /proc.\nAug 15 14:36:58 bazzite cupsd[1512]: Returning IPP client-error-bad-request for Create-Printer-Subscriptions (ipp://localhost/) from localhost.`,
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /routine noise/i);
@@ -562,7 +559,7 @@ test("journal: the KDE screen locker's retry message is noise, not a fault", asy
       "Sep 22 16:41:09 bazzite kscreenlocker_greet[12697]: [PAM worker kde] Authentication attempt too soon.",
     ].join("\n") + "\n",
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.ok(
     !findings.some((f) => f.code === "journal/errors"),
     `a screen-locker retry is not a system error: ${JSON.stringify(findings.map((f) => f.code))}`
@@ -574,7 +571,7 @@ test("journal: 'Authentication attempt too soon' outside the screen locker is st
   const ctx = stubCtx({
     "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": "Sep 22 16:41:02 bazzite sshd[9001]: pam_unix(sshd:auth): Authentication attempt too soon.\n",
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.ok(findings.some((f) => f.code === "journal/errors"), "keep the brute-force signal");
 });
 
@@ -588,7 +585,7 @@ test("journal: pipewire losing an ALSA device is noise, not an error", async () 
       "Oct 31 15:09:01 bazzite pipewire[2625]: spa.alsa: sw_params: No such device",
     ].join("\n") + "\n",
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.ok(!findings.some((f) => f.code === "journal/errors"), "a sleeping monitor is not a fault");
 });
 
@@ -599,15 +596,31 @@ test("journal: the NM dispatcher activation failure at boot is noise", async () 
       "Oct 31 13:35:41 bazzite dbus-broker-launch[1177]: Activation request for 'org.freedesktop.nm_dispatcher' failed.",
     ].join("\n") + "\n",
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.ok(!findings.some((f) => f.code === "journal/errors"), "it retries and succeeds");
+});
+
+test("journal: unrecognized entries use correct plural and keep full evidence", async () => {
+  const line1 = 'Oct 31 15:09:01 bazzite systemd-tmpfiles[2261]: Failed to create directory or subvolume "/usr/local/include": Read-only file system';
+  const line2 = 'Oct 31 15:09:02 bazzite systemd-tmpfiles[2261]: Failed to create directory or subvolume "/usr/local/lib": Read-only file system';
+  const unknown1 = 'Oct 31 15:09:03 bazzite somethingd[123]: heartbeater missed tick';
+  const unknown2 = 'Oct 31 15:09:04 bazzite somethingd[123]: heartbeater missed another tick';
+  const ctx = stubCtx({
+    "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": [line1, line2, unknown1, unknown2].join("\n") + "\n",
+  });
+  const findings = findingsOf(await journal.run(ctx));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].code, "journal/errors");
+  assert.match(findings[0].detail, /2 unrecognized entries/);
+  assert.doesNotMatch(findings[0].detail, /entrys/);
+  assert.match(findings[0].evidence, /Read-only file system/);
 });
 
 test("journal: system-sleep failures are deferred to the suspend check", async () => {
   const ctx = stubCtx({
     "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": `Aug 15 15:49:09 bazzite (system-sleep)[11514]: /usr/lib/systemd/system-sleep/fw-fanctrl-suspend failed with exit status 1.`,
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 0, "the suspend check owns system-sleep failures");
 });
 
@@ -615,7 +628,7 @@ test("journal: MCE lines are deferred to the hardware check", async () => {
   const ctx = stubCtx({
     "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": `Aug 13 03:11:22 bazzite kernel: mce: [Hardware Error]: Machine check events logged`,
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 0, "the hardware check owns MCE lines");
 });
 
@@ -623,14 +636,14 @@ test("journal: unit failures are deferred to the services check", async () => {
   const ctx = stubCtx({
     "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": `Aug 15 16:02:11 bazzite systemd[1]: homebrew.clamav.service: Failed with result 'exit-code'.\nAug 15 16:02:11 bazzite systemd[1]: Failed to start Homebrew ClamAV.`,
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 0, "the services check owns unit failures — one problem, one finding");
 });
 
 test("journal: missing journalctl (non-systemd) is explained, not silent", async () => {
   const ctx = stubCtx({});
   ctx.run = async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /log check skipped/i);
@@ -643,7 +656,7 @@ test("gpu: NVIDIA present but no driver loaded → medium", async () => {
     "ls /dev/dri/ 2>/dev/null": "card0\nrenderD128",
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   const med = findings.find((f) => f.severity === "medium");
   assert.ok(med, "expected a medium-severity finding");
   assert.match(med.title, /no driver is loaded/i);
@@ -657,7 +670,7 @@ test("gpu: NVIDIA with proprietary driver → info", async () => {
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "",
     "cat /proc/driver/nvidia/version 2>/dev/null": "NVRM version: NVIDIA UNIX x86_64 Kernel Module  570.124",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   const info = findings.find((f) => f.severity === "info");
   assert.ok(info);
   assert.match(info.title, /proprietary driver is loaded/i);
@@ -671,7 +684,7 @@ test("gpu: NVIDIA with nouveau → medium", async () => {
     "ls /dev/dri/ 2>/dev/null": "card0\nrenderD128",
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   const med = findings.find((f) => f.severity === "medium");
   assert.ok(med);
   assert.match(med.title, /nouveau/i);
@@ -684,7 +697,7 @@ test("gpu: AMD with amdgpu driver → info", async () => {
     "ls /dev/dri/ 2>/dev/null": "card0\nrenderD128",
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   const info = findings.find((f) => f.severity === "info");
   assert.ok(info);
   assert.match(info.title, /driver is working/i);
@@ -699,7 +712,7 @@ test("gpu: AMD with built-in amdgpu (not in lsmod) is NOT a missing driver", asy
     "ls /dev/dri/ 2>/dev/null": "card0\nrenderD128",
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "renderer string: AMD Radeon RX 6700 XT (RADV NAVI22)",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   assert.ok(!findings.some((f) => f.severity === "medium"), "built-in amdgpu must not be reported as 'driver not loaded'");
   const info = findings.find((f) => f.severity === "info");
   assert.ok(info, "expected an informational driver finding");
@@ -713,7 +726,7 @@ test("gpu: AMD GPU with no working driver is medium", async () => {
     "ls /dev/dri/ 2>/dev/null": "",
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "renderer string: llvmpipe (LLVM 19.1.4, 256 bits)",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   const med = findings.find((f) => f.severity === "medium");
   assert.ok(med, "expected a medium finding when the driver genuinely is not working");
   assert.match(med.title, /amdgpu driver is not loaded/i);
@@ -726,7 +739,7 @@ test("gpu: software rendering (llvmpipe) → medium", async () => {
     "ls /dev/dri/ 2>/dev/null": "card0\nrenderD128",
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "renderer string: llvmpipe (LLVM 19.1.4, 256 bits)",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   const med = findings.find((f) => f.severity === "medium");
   assert.ok(med, "software rendering must be flagged");
   assert.match(med.title, /software rendering/i);
@@ -752,7 +765,7 @@ test("updates: apt counts pending updates correctly", async () => {
   });
   ctx.osRelease = { id: "debian", id_like: "" };
   ctx.dist = detectDistro(ctx.osRelease);
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /3 update/i);
@@ -765,7 +778,7 @@ test("updates: apt lock/error is silent, never 'up to date'", async () => {
   });
   ctx.osRelease = { id: "debian", id_like: "" };
   ctx.dist = detectDistro(ctx.osRelease);
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 0, "a locked apt must not be reported as 'up to date'");
 });
 
@@ -780,7 +793,7 @@ test("updates: dnf exit code 100 (updates available) is counted", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /2 update/i);
 });
@@ -813,7 +826,7 @@ test("updates: dnf counts unique packages, not headers/continuations/repo duplic
         return { ok: false, code: 1, stdout: "", stderr: "" };
       },
     };
-    const findings = await updates.run(ctx);
+    const findings = findingsOf(await updates.run(ctx));
     assert.equal(findings.length, 1);
     assert.match(findings[0].title, /2 update/i);
   } finally {
@@ -831,7 +844,7 @@ test("updates: a failed check stays silent instead of claiming up to date", asyn
     dist: detectDistro({ id: "debian", id_like: "" }),
     run: async () => ({ ok: false, code: 100, stdout: "", stderr: "" }),
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -839,7 +852,7 @@ test("updates: unknown distro family is skipped with info", async () => {
   const ctx = stubCtx({});
   ctx.osRelease = { id: "plan9", id_like: "" };
   ctx.dist = detectDistro(ctx.osRelease);
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /skipped/i);
@@ -856,7 +869,7 @@ test("updates: rpm-ostree (Bazzite) reports an available image update", async ()
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /1 update/i);
   assert.match(findings[0].fix, /rpm-ostree upgrade/);
@@ -869,7 +882,7 @@ test("updates: rpm-ostree with no update available is up to date", async () => {
     dist: detectDistro({ id: "bazzite", id_like: "fedora" }),
     run: async (cmd) => ({ ok: true, code: 0, stdout: "No updates available.\n", stderr: "" }),
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /up to date/i);
 });
@@ -891,7 +904,7 @@ test("updates: openSUSE (zypper) counts pending updates", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /4 update/i);
   // Tumbleweed is rolling: `zypper up` is the wrong verb there, `dup` is the
@@ -913,7 +926,7 @@ test("updates: openSUSE Leap keeps 'zypper update' (only Tumbleweed needs dup)",
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.match(findings[0].fix, /zypper update/);
   assert.doesNotMatch(findings[0].fix, /zypper dup/);
 });
@@ -929,7 +942,7 @@ test("updates: the apk header is not counted as a package", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "updates/none", `header must not become a finding: ${JSON.stringify(findings)}`);
 });
@@ -950,7 +963,7 @@ test("updates: Void (xbps) counts pending updates", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /3 update/i);
   assert.match(findings[0].fix, /xbps-install -Su/);
@@ -965,7 +978,7 @@ test("updates: apt with an empty index says 'could not check', not 'up to date'"
   });
   ctx.osRelease = { id: "debian", id_like: "" };
   ctx.dist = detectDistro(ctx.osRelease);
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings[0].code, "updates/stale", `an empty index is not 'up to date': ${JSON.stringify(findings)}`);
   assert.match(findings[0].fix, /apt update/);
 });
@@ -989,10 +1002,10 @@ test("updates: results are cached within the TTL (second run does not re-exec)",
         return { ok: false, code: 1, stdout: "", stderr: "" };
       },
     };
-    const first = await updates.run(ctx);
+    const first = findingsOf(await updates.run(ctx));
     assert.match(first[0].title, /1 update/);
     assert.equal(calls, 1);
-    const second = await updates.run(ctx);
+    const second = findingsOf(await updates.run(ctx));
     assert.match(second[0].title, /1 update/);
     assert.equal(calls, 1, "second run must come from the cache, not re-exec");
   } finally {
@@ -1020,9 +1033,9 @@ test("updates: a failed check is not cached (next run retries)", async () => {
         return { ok: false, code: 1, stdout: "", stderr: "" };
       },
     };
-    const first = await updates.run(ctx);
+    const first = findingsOf(await updates.run(ctx));
     assert.equal(first.length, 0);
-    const second = await updates.run(ctx);
+    const second = findingsOf(await updates.run(ctx));
     assert.equal(second.length, 0);
     // A failed determination is not cached, so the second run re-executes
     // instead of serving a stale "up to date" from the cache.
@@ -1051,7 +1064,7 @@ test("updates: Alpine (apk) counts upgradable packages", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /3 update/i);
   assert.match(findings[0].fix, /apk upgrade/);
@@ -1093,7 +1106,7 @@ test("security: active firewall and SELinux enforcing are reported", async () =>
   const { state, findings } = await security.run(ctx);
   assert.equal(state, "FINDINGS");
   const titles = findings.map((f) => f.title).join(" ");
-  assert.match(titles, /Firewall is active/);
+  assert.match(titles, /Restrictive nftables filtering observed/);
   assert.match(titles, /SELinux is enforcing/);
   assert.ok(!findings.some((f) => f.severity === "medium"), "no medium finding when the firewall is up");
   assert.ok(findings.every((f) => f.provenance === undefined), "check returns raw findings inside the envelope");
@@ -1168,7 +1181,7 @@ test("processes: a single app over 20% of RAM is flagged medium", async () => {
     "ps -eo pid=,rss=,args= 2>/dev/null": `1 4000000 brave\n2 800000 firefox\n3 500000 plasma\n`,
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 12000000000   500000000    500000000  4718592000   1500000000\nSwap:   8267812045         0 8267812045`,
   });
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /using a lot of memory/);
@@ -1181,7 +1194,7 @@ test("processes: a single app over 40% of RAM is flagged medium", async () => {
     "ps -eo pid=,rss=,args= 2>/dev/null": `1 8000000 brave\n2 800000 firefox\n3 500000 plasma\n`,
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 14000000000   500000000    500000000  4718592000   1500000000\nSwap:   8267812045         0 8267812045`,
   });
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /huge amount of memory/);
 });
@@ -1197,7 +1210,7 @@ test("processes: RSS is summed per app, so a multi-process app is not split", as
     "ps -eo pid=,rss=,args= 2>/dev/null": `1 3000000 brave --type=renderer\n2 1500000 brave\n3 800000 firefox\n`,
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 12000000000   500000000    500000000  4718592000   1500000000\nSwap:   8267812045         0 8267812045`,
   });
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   assert.equal(findings[0].code, "processes/warn", `expected the summed app: ${JSON.stringify(findings.map((f) => f.code))}`);
   const braveRows = findings[0].evidence.split("\n").filter((l) => /^brave\t/.test(l));
   assert.equal(braveRows.length, 1, `brave must appear once: ${findings[0].evidence}`);
@@ -1216,7 +1229,7 @@ test("processes: shared pages count once via PSS, not once per process", async (
       "/proc/1/smaps_rollup:Pss:\t1800000 kB\n/proc/2/smaps_rollup:Pss:\t900000 kB\n/proc/3/smaps_rollup:Pss:\t400000 kB\n",
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 14000000000   500000000    500000000  4718592000   1500000000\nSwap:   8267812045         0 8267812045`,
   });
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   // brave: 2.7M KiB PSS ≈ 2.6 GB ≈ 17% of RAM, under the 20% warn threshold,
   // though its summed RSS (12M KiB ≈ 11.4 GB ≈ 71%) would have been "huge".
   assert.equal(findings[0].code, "processes/ok", `PSS must be used when present: ${JSON.stringify(findings.map((f) => f.code))}`);
@@ -1232,7 +1245,7 @@ test("processes: unreadable smaps_rollup falls back to RSS", async () => {
     // grep prints nothing: another user's processes, or an old kernel
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360 14000000000   500000000    500000000  4718592000   1500000000\nSwap:   8267812045         0 8267812045`,
   });
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   assert.equal(findings[0].code, "processes/high", "without PSS the RSS path must still work");
 });
 
@@ -1246,7 +1259,7 @@ test("processes: a large app on a box with free RAM is informational, not a warn
     "ps -eo pid=,rss=,args= 2>/dev/null": `1 5000000 brave\n2 800000 firefox\n`,
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360  6000000000  5000000000    147000000  4900000000   9400000000\nSwap:   8267812045         0 8267812045`,
   });
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   assert.equal(findings[0].code, "processes/ok", `a big app with free RAM is not a warning: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].severity, "info");
 });
@@ -1257,7 +1270,7 @@ test("processes: healthy memory usage produces an info finding", async () => {
     "ps -eo pid=,rss=,args= 2>/dev/null": `1 500000 plasma\n2 400000 firefox\n3 300000 brave\n`,
     "free -b": `              total        used        free      shared  buff/cache   available\nMem:    16106127360  5000000000 1000000000  300000000  7000000000  11000000000\nSwap:   8267812045         0 8267812045`,
   });
-  const findings = await processes.run(ctx);
+  const findings = findingsOf(await processes.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /Top memory consumers/);
@@ -1267,7 +1280,7 @@ test("suspend: failing system-sleep hooks are surfaced as medium", async () => {
   const ctx = stubCtx({
     "journalctl -g \"system-sleep.*failed\" --since \"-7 days\" --no-pager -o short 2>/dev/null": `Aug 10 22:11:03 bazzite (system-sleep)[11514]: /usr/lib/systemd/system-sleep/fw-fanctrl-suspend failed with exit status 1.\nAug 11 07:30:12 bazzite (system-sleep)[11514]: /usr/lib/systemd/system-sleep/fw-fanctrl-suspend failed with exit status 1.`,
   });
-  const findings = await suspend.run(ctx);
+  const findings = findingsOf(await suspend.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].evidence, /fw-fanctrl-suspend/);
@@ -1277,7 +1290,7 @@ test("suspend: clean log produces no finding", async () => {
   const ctx = stubCtx({
     "journalctl -g \"system-sleep.*failed\" --since \"-7 days\" --no-pager -o short 2>/dev/null": "",
   });
-  const findings = await suspend.run(ctx);
+  const findings = findingsOf(await suspend.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -1287,7 +1300,7 @@ test("suspend: boot separators alone are NOT a failing hook", async () => {
   const ctx = stubCtx({
     "journalctl -g \"system-sleep.*failed\" --since \"-7 days\" --no-pager -o short 2>/dev/null": "",
   });
-  const findings = await suspend.run(ctx);
+  const findings = findingsOf(await suspend.run(ctx));
   assert.equal(findings.length, 0, "separator-only output must not be a finding");
 });
 
@@ -1295,7 +1308,7 @@ test("journal: benign kernel noise (i2c address) is not an error finding", async
   const ctx = stubCtx({
     "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": `Aug 15 14:32:47 bazzite kernel: i2c i2c-1: Invalid 7-bit I2C address 0xffff`,
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /routine noise/i);
@@ -1306,7 +1319,7 @@ test("journal: unrecognized entries stay informational, not medium", async () =>
   const ctx = stubCtx({
     "journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null": `Aug 15 14:32:47 bazzite app[123]: Something unknown and weird happened\nAug 15 14:33:01 bazzite app[456]: Another unknown message\n`,
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info", "unrecognized entries must not escalate to medium");
   assert.match(findings[0].title, /unrecognized log entr/i);
@@ -1324,7 +1337,7 @@ test("journal: a multi-line entry counts once, not once per stack line", async (
       "                                          #0  0x7f0 in __syscall_cancel_arch (libc.so.6)\n" +
       "                                          #1  0x7f0 in start_thread (libc.so.6)\n",
   });
-  const findings = await journal.run(ctx);
+  const findings = findingsOf(await journal.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /^1 unrecognized log entry/);
 });
@@ -1336,7 +1349,7 @@ test("battery: low battery is flagged medium", async () => {
     "cat /sys/class/power_supply/BAT0/capacity 2>/dev/null": "12\n",
     "cat /sys/class/power_supply/BAT0/status 2>/dev/null": "Discharging\n",
   });
-  const findings = await battery.run(ctx);
+  const findings = findingsOf(await battery.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /very low/);
@@ -1349,7 +1362,7 @@ test("battery: healthy battery is informational", async () => {
     "cat /sys/class/power_supply/BAT0/capacity 2>/dev/null": "87\n",
     "cat /sys/class/power_supply/BAT0/status 2>/dev/null": "Charging\n",
   });
-  const findings = await battery.run(ctx);
+  const findings = findingsOf(await battery.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].detail, /87%/);
@@ -1359,7 +1372,7 @@ test("battery: desktop with no battery is skipped with info", async () => {
   const ctx = stubCtx({
     "ls /sys/class/power_supply/ 2>/dev/null": "AC\n",
   });
-  const findings = await battery.run(ctx);
+  const findings = findingsOf(await battery.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /No battery detected/);
@@ -1374,7 +1387,9 @@ test("services: non-systemd system explains why the check is skipped", async () 
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await services.run(ctx);
+  const { state, reasons, findings } = await services.run(ctx);
+  assert.equal(state, "SKIPPED");
+  assert.deepEqual(reasons.map((r) => r.code), ["POLICY_SKIP"]);
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /Non-systemd/);
@@ -1387,7 +1402,7 @@ test("firmware: pending fwupd updates are reported as medium", async () => {
     "systemctl is-active fwupd 2>/dev/null": "active\n",
     "fwupdmgr get-updates 2>/dev/null": "• System Firmware has updates: 1.2.3 → 1.2.4\n",
   });
-  const findings = await firmware.run(ctx);
+  const findings = findingsOf(await firmware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /1 firmware update/);
@@ -1400,10 +1415,10 @@ test("firmware: no pending updates is informational", async () => {
     "systemctl is-active fwupd 2>/dev/null": "active\n",
     "fwupdmgr get-updates 2>/dev/null": "No updates available\n",
   });
-  const findings = await firmware.run(ctx);
+  const findings = findingsOf(await firmware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].title, /up to date/i);
+  assert.match(findings[0].title, /No pending firmware updates detected/);
 });
 
 test("firmware: inactive daemon skips fwupdmgr and explains", async () => {
@@ -1417,7 +1432,7 @@ test("firmware: inactive daemon skips fwupdmgr and explains", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await firmware.run(ctx);
+  const findings = findingsOf(await firmware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /not checked/);
@@ -1433,7 +1448,7 @@ test("firmware: fwupd not installed stays silent", async () => {
         ? { ok: false, code: -1, stdout: "", stderr: "", missing: true }
         : { ok: false, code: 1, stdout: "", stderr: "" },
   };
-  const findings = await firmware.run(ctx);
+  const findings = findingsOf(await firmware.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -1450,7 +1465,7 @@ test("boot: a plain /boot directory on the root filesystem is not a boot partiti
     "test -d /boot 2>/dev/null && echo yes": "yes\n",
     "ls /boot/vmlinuz-* 2>/dev/null | head -1": "/boot/vmlinuz-6.9\n",
   }, { id: "debian", id_like: "debian" });
-  const findings = await boot.run(ctx);
+  const findings = findingsOf(await boot.run(ctx));
   assert.ok(!findings.some((f) => f.code === "boot/full"), "the root filesystem must not be reported as /boot");
 });
 
@@ -1461,7 +1476,7 @@ test("boot: a full separate /boot is high", async () => {
     "ls /boot/grub/grub.cfg /boot/grub2/grub.cfg /boot/loader/entries/*.conf 2>/dev/null | head -1": "/boot/grub/grub.cfg\n",
     "test -d /boot 2>/dev/null && echo yes": "yes\n",
   }, { id: "debian", id_like: "debian" });
-  const findings = await boot.run(ctx);
+  const findings = findingsOf(await boot.run(ctx));
   assert.equal(findings[0].code, "boot/full");
   assert.equal(findings[0].severity, "high");
   assert.match(findings[0].evidence, /\/boot$/);
@@ -1474,7 +1489,7 @@ test("secureboot: UEFI with Secure Boot enabled and TPM is informational", async
     "mokutil --sb-state 2>/dev/null": "SecureBoot enabled\n",
     "ls /sys/class/tpm/tpm0 2>/dev/null": "tpm0\n",
   });
-  const findings = await secureboot.run(ctx);
+  const findings = findingsOf(await secureboot.run(ctx));
   const titles = findings.map((f) => f.title).join(" ");
   assert.match(titles, /Secure Boot is enabled/);
   assert.match(titles, /TPM is present/);
@@ -1486,7 +1501,7 @@ test("secureboot: disabled Secure Boot and missing TPM are informational", async
     "ls /sys/firmware/efi 2>/dev/null | head -1": "efi\n",
     "mokutil --sb-state 2>/dev/null": "SecureBoot disabled\n",
   });
-  const findings = await secureboot.run(ctx);
+  const findings = findingsOf(await secureboot.run(ctx));
   const infos = findings.filter((f) => f.severity === "info");
   assert.equal(infos.length, 2, "absence of optional hardening is informational, not a fault");
   assert.match(infos.map((f) => f.title).join(" "), /Secure Boot is disabled/);
@@ -1494,8 +1509,10 @@ test("secureboot: disabled Secure Boot and missing TPM are informational", async
 });
 
 test("secureboot: legacy BIOS boot is informational", async () => {
-  const ctx = stubCtx({});
-  const findings = await secureboot.run(ctx);
+  const ctx = stubCtx({
+    "test -d /sys/firmware/efi 2>/dev/null && echo present || echo absent": "absent\n",
+  });
+  const findings = findingsOf(await secureboot.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /Legacy BIOS/);
@@ -1505,7 +1522,7 @@ test("thermal: 95°C CPU is flagged high", async () => {
   const ctx = stubCtx({
     'for z in /sys/class/thermal/thermal_zone*; do [ -f "$z/type" ] && [ -f "$z/temp" ] && echo "$(cat "$z/type"):$(cat "$z/temp")"; done 2>/dev/null': "x86_pkg_temp:95000\nacpitz:51000\n",
   });
-  const findings = await thermal.run(ctx);
+  const findings = findingsOf(await thermal.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "high");
   assert.match(findings[0].title, /very hot/);
@@ -1516,7 +1533,7 @@ test("thermal: normal temperature is informational", async () => {
   const ctx = stubCtx({
     'for z in /sys/class/thermal/thermal_zone*; do [ -f "$z/type" ] && [ -f "$z/temp" ] && echo "$(cat "$z/type"):$(cat "$z/temp")"; done 2>/dev/null': "x86_pkg_temp:58000\n",
   });
-  const findings = await thermal.run(ctx);
+  const findings = findingsOf(await thermal.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /look fine/);
@@ -1527,7 +1544,7 @@ test("thermal: throttling events in the journal are medium", async () => {
     'for z in /sys/class/thermal/thermal_zone*; do [ -f "$z/type" ] && [ -f "$z/temp" ] && echo "$(cat "$z/type"):$(cat "$z/temp")"; done 2>/dev/null': "x86_pkg_temp:45000\n",
     'journalctl -g "clock throttl" --since "-24 hours" --no-pager -o short 2>/dev/null': "Aug 15 10:00:00 bazzite kernel: CPU3: Core temperature above threshold, cpu clock throttled\n",
   });
-  const findings = await thermal.run(ctx);
+  const findings = findingsOf(await thermal.run(ctx));
   const throttle = findings.find((f) => /throttling/i.test(f.title));
   assert.ok(throttle, "expected a throttling finding");
   assert.equal(throttle.severity, "medium");
@@ -1540,7 +1557,7 @@ test("thermal: app-level messages containing 'throttle' are NOT CPU throttling",
     'for z in /sys/class/thermal/thermal_zone*; do [ -f "$z/type" ] && [ -f "$z/temp" ] && echo "$(cat "$z/type"):$(cat "$z/temp")"; done 2>/dev/null': "x86_pkg_temp:45000\n",
     'journalctl -g "clock throttl" --since "-24 hours" --no-pager -o short 2>/dev/null': "Aug 18 13:39:06 bazzite flatpak[143639]: info: Roblox: ... setStartupThrottle: false\n",
   });
-  const findings = await thermal.run(ctx);
+  const findings = findingsOf(await thermal.run(ctx));
   assert.ok(!findings.some((f) => f.title.includes("throttling")), "app-level throttle messages must not be reported as CPU throttling");
 });
 
@@ -1548,7 +1565,7 @@ test("thermal: journalctl boot separators alone are NOT throttling", async () =>
   const ctx = stubCtx({
     'journalctl -g "clock throttl" --since "-24 hours" --no-pager -o short 2>/dev/null': "",
   });
-  const findings = await thermal.run(ctx);
+  const findings = findingsOf(await thermal.run(ctx));
   assert.ok(!findings.some((f) => f.title.includes("throttling")), "separator-only output must not be a throttling finding");
 });
 
@@ -1556,7 +1573,7 @@ test("flatpak: pending updates are counted", async () => {
   const ctx = stubCtx({
     "flatpak remote-ls --updates --columns=application,version 2>/dev/null": "org.mozilla.firefox\t115.0\norg.gnome.Calculator\t46.0\norg.videolan.VLC\t3.0.20\n",
   });
-  const findings = await flatpak.run(ctx);
+  const findings = findingsOf(await flatpak.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /3 Flatpak update/);
@@ -1567,7 +1584,7 @@ test("flatpak: up to date is informational", async () => {
   const ctx = stubCtx({
     "flatpak remote-ls --updates --columns=application,version 2>/dev/null": "",
   });
-  const findings = await flatpak.run(ctx);
+  const findings = findingsOf(await flatpak.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /up to date/);
@@ -1578,7 +1595,7 @@ test("flatpak: not installed stays silent", async () => {
     osRelease: { id: "bazzite", id_like: "fedora" },
     run: async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true }),
   };
-  const findings = await flatpak.run(ctx);
+  const findings = findingsOf(await flatpak.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -1594,7 +1611,7 @@ test("flatpak: a flatpak without --columns still counts the table rows", async (
       "Minecraft Bedrock Launcher\tio.mrarm.mcpelauncher\tv1.8.3\tstable\tx86_64\n" +
       "Obsidian\tmd.obsidian.Obsidian\t1.13.7\tstable\tx86_64\n",
   });
-  const findings = await flatpak.run(ctx);
+  const findings = findingsOf(await flatpak.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /2 Flatpak update/);
 });
@@ -1603,7 +1620,7 @@ test("bluetooth: no controller is informational and skips the rest", async () =>
   const ctx = stubCtx({
     "ls /sys/class/bluetooth 2>/dev/null": "",
   });
-  const findings = await bluetooth.run(ctx);
+  const findings = findingsOf(await bluetooth.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /No Bluetooth hardware/);
@@ -1615,10 +1632,10 @@ test("bluetooth: controller + running daemon is healthy", async () => {
     "systemctl is-failed bluetooth 2>/dev/null": "inactive\n",
     "pgrep -x bluetoothd 2>/dev/null": "1234\n",
   });
-  const findings = await bluetooth.run(ctx);
+  const findings = findingsOf(await bluetooth.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].title, /Bluetooth is working/);
+  assert.match(findings[0].title, /Bluetooth daemon is running/);
   assert.match(findings[0].evidence, /hci0/);
 });
 
@@ -1627,7 +1644,7 @@ test("bluetooth: failed service is medium", async () => {
     "ls /sys/class/bluetooth 2>/dev/null": "hci0\n",
     "systemctl is-failed bluetooth 2>/dev/null": "failed\n",
   });
-  const findings = await bluetooth.run(ctx);
+  const findings = findingsOf(await bluetooth.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /failed state/);
@@ -1640,7 +1657,7 @@ test("bluetooth: controller present but daemon down is medium", async () => {
     "systemctl is-failed bluetooth 2>/dev/null": "inactive\n",
     "pgrep -x bluetoothd 2>/dev/null": "",
   });
-  const findings = await bluetooth.run(ctx);
+  const findings = findingsOf(await bluetooth.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /not running/);
@@ -1649,20 +1666,34 @@ test("bluetooth: controller present but daemon down is medium", async () => {
 
 test("wayland: no graphical session is informational", async () => {
   const ctx = stubCtx({
-    'loginctl list-sessions --no-legend 2>/dev/null | grep -m1 -E "(^|[[:space:]])seat[0-9]+([[:space:]]|$)" | cut -d" " -f1': "",
+    [SESSION_PROBE]: "",
+    "loginctl list-sessions --no-legend 2>/dev/null": "",
   });
-  const findings = await wayland.run(ctx);
+  const findings = findingsOf(await wayland.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /No graphical session/);
 });
 
+test("wayland: missing loginctl is unavailable, not an empty no-session claim", async () => {
+  // The shell pipeline returns ok+empty when loginctl is missing; the raw
+  // confirmation probe must expose MISSING_TOOL instead of no-session.
+  const ctx = stubCtx({
+    [SESSION_PROBE]: "",
+    "loginctl list-sessions --no-legend 2>/dev/null": { ok: false, code: 127, stdout: "", stderr: "", missing: true },
+  });
+  const out = await wayland.run(ctx);
+  assert.equal(out.state, "UNAVAILABLE");
+  assert.deepEqual(out.reasons.map((r) => r.code), ["MISSING_TOOL"]);
+  assert.match(out.findings[0].code, /wayland\/loginctl-missing/);
+});
+
 test("wayland: X11 session is informational", async () => {
   const ctx = stubCtx({
-    'loginctl list-sessions --no-legend 2>/dev/null | grep -m1 -E "(^|[[:space:]])seat[0-9]+([[:space:]]|$)" | cut -d" " -f1': "2\n",
+    [SESSION_PROBE]: "2\n",
     "loginctl show-session 2 -p Type -p Desktop 2>/dev/null": "Type=x11\nDesktop=KDE\n",
   });
-  const findings = await wayland.run(ctx);
+  const findings = findingsOf(await wayland.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /X11 session/);
@@ -1670,24 +1701,24 @@ test("wayland: X11 session is informational", async () => {
 
 test("wayland: healthy Wayland session with running compositor is informational", async () => {
   const ctx = stubCtx({
-    'loginctl list-sessions --no-legend 2>/dev/null | grep -m1 -E "(^|[[:space:]])seat[0-9]+([[:space:]]|$)" | cut -d" " -f1': "3\n",
+    [SESSION_PROBE]: "3\n",
     "loginctl show-session 3 -p Type -p Desktop 2>/dev/null": "Type=wayland\nDesktop=gnome\n",
     "pgrep -a -f 'kwin_[w]ayland|gnome-[s]hell|[s]way|[h]yprland|[r]iver|[w]ayfire|[l]abwc|[n]iri|cosmic-[c]omp|[m]utter|[w]eston|[c]age' 2>/dev/null | head -1": "1234 gnome-shell\n",
   });
-  const findings = await wayland.run(ctx);
+  const findings = findingsOf(await wayland.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].title, /Wayland session looks healthy/);
+  assert.match(findings[0].title, /Wayland compositor is running/);
   assert.match(findings[0].evidence, /gnome-shell/);
 });
 
 test("wayland: Wayland session without a compositor is medium", async () => {
   const ctx = stubCtx({
-    'loginctl list-sessions --no-legend 2>/dev/null | grep -m1 -E "(^|[[:space:]])seat[0-9]+([[:space:]]|$)" | cut -d" " -f1': "3\n",
+    [SESSION_PROBE]: "3\n",
     "loginctl show-session 3 -p Type -p Desktop 2>/dev/null": "Type=wayland\nDesktop=gnome\n",
     "pgrep -a -f 'kwin_[w]ayland|gnome-[s]hell|[s]way|[h]yprland|[r]iver|[w]ayfire|[l]abwc|[n]iri|cosmic-[c]omp|[m]utter|[w]eston|[c]age' 2>/dev/null | head -1": "",
   });
-  const findings = await wayland.run(ctx);
+  const findings = findingsOf(await wayland.run(ctx));
   const mediums = findings.filter((f) => f.severity === "medium");
   assert.equal(mediums.length, 1);
   assert.match(mediums[0].title, /no compositor process/);
@@ -1695,16 +1726,17 @@ test("wayland: Wayland session without a compositor is medium", async () => {
 
 test("wayland: software rendering in a Wayland session is medium", async () => {
   const ctx = stubCtx({
-    'loginctl list-sessions --no-legend 2>/dev/null | grep -m1 -E "(^|[[:space:]])seat[0-9]+([[:space:]]|$)" | cut -d" " -f1': "3\n",
+    [SESSION_PROBE]: "3\n",
     "loginctl show-session 3 -p Type -p Desktop 2>/dev/null": "Type=wayland\nDesktop=hyprland\n",
     "pgrep -a -f 'kwin_[w]ayland|gnome-[s]hell|[s]way|[h]yprland|[r]iver|[w]ayfire|[l]abwc|[n]iri|cosmic-[c]omp|[m]utter|[w]eston|[c]age' 2>/dev/null | head -1": "42 Hyprland\n",
     "glxinfo -B 2>/dev/null | grep -i 'renderer string'": "OpenGL renderer string: llvmpipe (LLVM 17.0.6, 256 bits)\n",
   });
-  const findings = await wayland.run(ctx);
+  const findings = findingsOf(await wayland.run(ctx));
   const mediums = findings.filter((f) => f.severity === "medium");
   assert.equal(mediums.length, 1);
   assert.match(mediums[0].title, /software rendering/);
   assert.match(mediums[0].evidence, /llvmpipe/);
+  assert.ok(!findings.some((f) => f.code === "wayland/healthy"), "software rendering and healthy must not both be reported");
 });
 
 test("backup: nothing detected is informational", async () => {
@@ -1714,7 +1746,7 @@ test("backup: nothing detected is informational", async () => {
     "[ -f /etc/timeshift/timeshift.json ] && echo configured": "",
     "systemctl list-timers --all --no-pager 2>/dev/null | grep -iE 'backup|borg|restic|timeshift|snapper|pika|deja' | grep -oE '[A-Za-z0-9_.@-]+\\.timer' | sort -u": "",
   });
-  const findings = await backup.run(ctx);
+  const findings = findingsOf(await backup.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info", "no backup tool is a setup choice, not a fault");
   assert.match(findings[0].title, /No backup or snapshot tool/);
@@ -1727,7 +1759,7 @@ test("backup: tools installed but nothing scheduled is informational", async () 
     "systemctl list-timers --all --no-pager 2>/dev/null | grep -iE 'backup|borg|restic|timeshift|snapper|pika|deja' | grep -oE '[A-Za-z0-9_.@-]+\\.timer' | sort -u": "",
     "command -v systemctl 2>/dev/null": "/usr/bin/systemctl\n",
   });
-  const findings = await backup.run(ctx);
+  const findings = findingsOf(await backup.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info", "unscheduled backups are informational, not a detected fault");
   assert.match(findings[0].title, /nothing is scheduled/);
@@ -1739,10 +1771,10 @@ test("backup: tools plus a scheduled timer is informational", async () => {
     'for t in borg restic rclone duplicity timeshift pika-backup backintime deja-dup; do command -v "$t" 2>/dev/null; done': "/usr/bin/borg\n",
     "systemctl list-timers --all --no-pager 2>/dev/null | grep -iE 'backup|borg|restic|timeshift|snapper|pika|deja' | grep -oE '[A-Za-z0-9_.@-]+\\.timer' | sort -u": "borg-backup.timer\n",
   });
-  const findings = await backup.run(ctx);
+  const findings = findingsOf(await backup.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].title, /Backups are set up/);
+  assert.match(findings[0].title, /Backup or snapshot timers are present/);
   assert.match(findings[0].evidence, /borg-backup.timer/);
 });
 
@@ -1751,11 +1783,27 @@ test("backup: snapper configs count as a snapshot system", async () => {
     "ls /etc/snapper/configs 2>/dev/null": "home\nroot\n",
     "systemctl list-timers --all --no-pager 2>/dev/null | grep -iE 'backup|borg|restic|timeshift|snapper|pika|deja' | grep -oE '[A-Za-z0-9_.@-]+\\.timer' | sort -u": "snapper-timeline.timer\n",
   });
-  const findings = await backup.run(ctx);
+  const findings = findingsOf(await backup.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].title, /Backups are set up/);
+  assert.match(findings[0].title, /Local snapshots are scheduled — not an off-disk backup/);
+  assert.match(findings[0].detail, /Btrfs snapshots/);
   assert.match(findings[0].evidence, /snapper/);
+});
+
+test("backup: installed restic plus only Snapper timers is not called a backup", async () => {
+  const ctx = stubCtx({
+    'for t in borg restic rclone duplicity timeshift pika-backup backintime deja-dup; do command -v "$t" 2>/dev/null; done': "/usr/bin/restic\n",
+    "ls /etc/snapper/configs 2>/dev/null": "home\n",
+    "systemctl list-timers --all --no-pager 2>/dev/null | grep -iE 'backup|borg|restic|timeshift|snapper|pika|deja' | grep -oE '[A-Za-z0-9_.@-]+\\.timer' | sort -u": "snapper-timeline.timer\nsnapper-cleanup.timer\n",
+  });
+  const findings = findingsOf(await backup.run(ctx));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].severity, "info");
+  assert.match(findings[0].title, /Local snapshots are scheduled/);
+  assert.match(findings[0].detail, /do not protect against disk failure or theft/);
+  assert.match(findings[0].detail, /restic/);
+  assert.match(findings[0].detail, /no matching backup timer was found/);
 });
 
 test("hardware: machine check exceptions are high", async () => {
@@ -1763,7 +1811,7 @@ test("hardware: machine check exceptions are high", async () => {
     "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
     'journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE "mce|machine check|hardware error|edac|corrected error|ecc error"': "Aug 13 03:11:22 bazzite kernel: mce: [Hardware Error]: Machine check events logged\n",
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   const high = findings.filter((f) => f.severity === "high");
   assert.equal(high.length, 1);
   assert.match(high[0].title, /Machine check exceptions/);
@@ -1778,7 +1826,7 @@ test("hardware: an uncorrected (UE) memory error is high, not medium", async () 
     "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
     'journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE "mce|machine check|hardware error|edac|corrected error|ecc error"': "Aug 14 09:41:05 bazzite kernel: EDAC mc0: UE row 2, channel-a 0\n",
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   const high = findings.filter((f) => f.severity === "high");
   assert.equal(high.length, 1);
   assert.equal(high[0].code, "hardware/ecc");
@@ -1792,7 +1840,7 @@ test("hardware: clean kernel log is informational", async () => {
     "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
     'journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE "mce|machine check|hardware error|edac|corrected error|ecc error"': "",
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /No hardware errors/);
@@ -1809,7 +1857,7 @@ test("hardware: a readable log with no matches is 'no errors', not silence", asy
     // the grep itself is left unstubbed: it fails with no output, exactly like
     // the real command when nothing matches
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   assert.equal(findings.length, 1, `a readable log must produce an answer: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "hardware/ok");
 });
@@ -1822,7 +1870,7 @@ test("hardware: boot separators alone are NOT hardware errors", async () => {
     "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
     'journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE "mce|machine check|hardware error|edac|corrected error|ecc error"': "",
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   assert.ok(!findings.some((f) => f.severity === "high" || f.severity === "medium"), "separator-only output must not be an error finding");
 });
 
@@ -1840,10 +1888,38 @@ test("hardware: the MCE banks boot line is not a machine check exception", async
       "Aug 13 03:11:22 bazzite kernel: EDAC ie31200: No ECC support",
     ].join("\n") + "\n",
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "hardware/ok", "routine MCE/EDAC init lines must not be a hardware fault");
   assert.equal(findings[0].severity, "info");
+});
+
+test("hardware: a corrected MCE line is informational, not an uncorrected MCE high", async () => {
+  const ctx = stubCtx({
+    "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
+    'journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE "mce|machine check|hardware error|edac|corrected error|ecc error"': "Aug 14 09:41:05 bazzite kernel: mce: [Hardware Error]: Corrected error, no action required.\n",
+  });
+  const findings = findingsOf(await hardware.run(ctx));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].code, "hardware/ecc");
+  assert.ok(["info", "medium"].includes(findings[0].severity), "a corrected MCE must not be high");
+});
+
+test("hardware: an older UE is not hidden by later corrected errors", async () => {
+  const rows = [
+    "Aug 10 01:00:00 bazzite kernel: EDAC mc0: UE row 2, channel-a 0",
+    ...Array.from({ length: 6 }, (_, i) => `Aug 1${i % 9} 02:00:00 bazzite kernel: EDAC MC0: 1 CE memory read error`),
+  ];
+  const ctx = stubCtx({
+    "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
+    'journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE "mce|machine check|hardware error|edac|corrected error|ecc error"': rows.join("\n") + "\n",
+  });
+  const findings = findingsOf(await hardware.run(ctx));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].code, "hardware/ecc");
+  assert.equal(findings[0].severity, "high");
+  assert.match(findings[0].title, /Uncorrected/);
+  assert.match(findings[0].evidence, /UE row/);
 });
 
 test("hardware: a single corrected (CE) memory error is routine, not a penalty", async () => {
@@ -1854,7 +1930,7 @@ test("hardware: a single corrected (CE) memory error is routine, not a penalty",
     "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
     'journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE "mce|machine check|hardware error|edac|corrected error|ecc error"': "Aug 14 09:41:05 bazzite kernel: EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#0_Chan#0_DIMM#0\n",
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "hardware/ecc");
   assert.equal(findings[0].severity, "info");
@@ -1872,7 +1948,7 @@ test("hardware: repeated corrected (CE) memory errors are a medium finding", asy
       "Aug 15 11:02:44 bazzite kernel: EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#0_Chan#0_DIMM#0",
     ].join("\n") + "\n",
   });
-  const findings = await hardware.run(ctx);
+  const findings = findingsOf(await hardware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "hardware/ecc");
   assert.equal(findings[0].severity, "medium");
@@ -1883,20 +1959,20 @@ test("luks: encrypted system is informational", async () => {
   const ctx = stubCtx({
     "lsblk -o NAME,FSTYPE,TYPE -n 2>/dev/null": "sda2 crypto_LUKS part\nluks-fedora crypto_LUKS crypt\n",
   });
-  const findings = await luks.run(ctx);
+  const findings = findingsOf(await luks.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
-  assert.match(findings[0].title, /encryption is active/);
+  assert.match(findings[0].title, /LUKS\/dm-crypt encryption detected/);
 });
 
 test("luks: unencrypted system is informational", async () => {
   const ctx = stubCtx({
     "lsblk -o NAME,FSTYPE,TYPE -n 2>/dev/null": "sda1 vfat part\nsda2 ext4 part\n",
   });
-  const findings = await luks.run(ctx);
+  const findings = findingsOf(await luks.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info", "unencrypted is a setup choice, not a detected fault");
-  assert.match(findings[0].title, /No full-disk encryption/);
+  assert.match(findings[0].title, /No LUKS\/dm-crypt encryption detected/);
   assert.ok(findings[0].fix, "missing encryption should include a fix");
 });
 
@@ -1906,7 +1982,7 @@ test("luks: no lsblk stays silent", async () => {
     dist: detectDistro({ id: "bazzite", id_like: "fedora" }),
     run: async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true }),
   };
-  const findings = await luks.run(ctx);
+  const findings = findingsOf(await luks.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -1916,7 +1992,7 @@ test("network: no default route is medium", async () => {
     "ip -brief addr show 2>/dev/null": "lo               UNKNOWN        127.0.0.1/8 ::1/128\nwlan0            UP             192.168.1.5/24\n",
     "ip route show default 2>/dev/null": "",
   });
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /No default network route/);
@@ -1931,7 +2007,7 @@ test("network: DNS failure is medium when a route exists", async () => {
     "ip route show default 2>/dev/null": "default via 192.168.1.1 dev wlan0 proto dhcp metric 600\n",
     "getent ahostsv4 kernel.org 2>&1 | head -1": "",
   });
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /DNS resolution is failing/);
@@ -1945,10 +2021,34 @@ test("network: route + working DNS is informational", async () => {
     "ip route show default 2>/dev/null": "default via 192.168.1.1 dev wlan0 proto dhcp metric 600\n",
     "getent ahostsv4 kernel.org 2>&1 | head -1": "151.101.1.69     STREAM kernel.org\n",
   });
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /Network and DNS look healthy/);
+});
+
+test("network: slow DNS is the only finding, not also network/ok", async () => {
+  const realNow = Date.now;
+  let tick = 100000;
+  Date.now = () => tick;
+  try {
+    const ctx = {
+      osRelease: { id: "fedora", id_like: "fedora" },
+      dist: detectDistro({ id: "fedora", id_like: "fedora" }),
+      thresholds: loadThresholds({}),
+      run: async (cmd) => {
+        if (cmd === "command -v ip 2>/dev/null") return { ok: true, code: 0, stdout: "/usr/sbin/ip\n", stderr: "" };
+        if (cmd === "ip -brief addr show 2>/dev/null") return { ok: true, code: 0, stdout: "wlan0 UP 192.168.1.5/24\n", stderr: "" };
+        if (cmd === "ip route show default 2>/dev/null") return { ok: true, code: 0, stdout: "default via 192.168.1.1 dev wlan0\n", stderr: "" };
+        if (cmd === "getent ahostsv4 kernel.org 2>&1 | head -1") { tick += 900; return { ok: true, code: 0, stdout: "151.101.1.69\n", stderr: "" }; }
+        return { ok: false, code: 1, stdout: "", stderr: "" };
+      },
+    };
+    const findings = findingsOf(await network.run(ctx));
+    assert.deepEqual(findings.map((f) => f.code), ["network/dns-slow"]);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("network: missing iproute2 is an explicit skip, not silence", async () => {
@@ -1957,7 +2057,7 @@ test("network: missing iproute2 is an explicit skip, not silence", async () => {
     dist: detectDistro({ id: "bazzite", id_like: "fedora" }),
     run: async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true }),
   };
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /network check skipped/i);
@@ -1969,7 +2069,7 @@ test("reboot: newer installed kernel than booted is medium", async () => {
     "for f in /boot/vmlinuz-*; do readlink -f \"$f\"; done 2>/dev/null | sort -u | sed 's|.*/vmlinuz-||'": "6.8.9-300.fc40.x86_64\n6.9.12-200.fc40.x86_64\n",
     "[ -f /var/run/reboot-required ] && cat /var/run/reboot-required 2>/dev/null": "",
   }, { id: "fedora", id_like: "fedora" });
-  const findings = await reboot.run(ctx);
+  const findings = findingsOf(await reboot.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /reboot is required/i);
@@ -1983,7 +2083,7 @@ test("reboot: /var/run/reboot-required alone is medium", async () => {
     "for f in /boot/vmlinuz-*; do readlink -f \"$f\"; done 2>/dev/null | sort -u | sed 's|.*/vmlinuz-||'": "6.8.9-300.fc40.x86_64\n",
     "[ -f /var/run/reboot-required ] && cat /var/run/reboot-required 2>/dev/null": "*** System restart required ***\n",
   }, { id: "debian", id_like: "" });
-  const findings = await reboot.run(ctx);
+  const findings = findingsOf(await reboot.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].detail, /reboot-required/);
@@ -1995,7 +2095,7 @@ test("reboot: newest kernel already booted is informational", async () => {
     "for f in /boot/vmlinuz-*; do readlink -f \"$f\"; done 2>/dev/null | sort -u | sed 's|.*/vmlinuz-||'": "6.9.12-200.fc40.x86_64\n",
     "[ -f /var/run/reboot-required ] && cat /var/run/reboot-required 2>/dev/null": "",
   }, { id: "fedora", id_like: "fedora" });
-  const findings = await reboot.run(ctx);
+  const findings = findingsOf(await reboot.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /No reboot needed/);
@@ -2005,7 +2105,7 @@ test("reboot: image-based (ostree) distros stay silent", async () => {
   const ctx = stubCtx({
     "uname -r 2>/dev/null": "6.8.9-300.fc40.x86_64\n",
   });
-  const findings = await reboot.run(ctx);
+  const findings = findingsOf(await reboot.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -2020,7 +2120,7 @@ test("journald: large journal is medium", async () => {
   const ctx = stubCtx({
     "journalctl --disk-usage 2>/dev/null": "Archived and active journals take up 3.2G in the file system.\n",
   });
-  const findings = await journald.run(ctx);
+  const findings = findingsOf(await journald.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /journal is large/i);
@@ -2031,7 +2131,7 @@ test("journald: small journal is informational", async () => {
   const ctx = stubCtx({
     "journalctl --disk-usage 2>/dev/null": "Archived and active journals take up 18.2M in the file system.\n",
   });
-  const findings = await journald.run(ctx);
+  const findings = findingsOf(await journald.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /Journal size is fine/);
@@ -2043,7 +2143,7 @@ test("journald: no systemd journal is an explicit skip, not silence", async () =
     dist: detectDistro({ id: "bazzite", id_like: "fedora" }),
     run: async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true }),
   };
-  const findings = await journald.run(ctx);
+  const findings = findingsOf(await journald.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /journal size check skipped/i);
@@ -2061,7 +2161,7 @@ test("smart: failing drive is high", async () => {
     "smartctl --scan 2>/dev/null": "/dev/sda -d scsi # /dev/sda, SCSI device\n",
     "smartctl -H -c /dev/sda": "SMART overall-health self-assessment test result: FAILED!\n",
   });
-  const findings = await smart.run(ctx);
+  const findings = findingsOf(await smart.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "high");
   assert.match(findings[0].title, /failing SMART health/);
@@ -2074,7 +2174,7 @@ test("smart: healthy drives are informational", async () => {
     "smartctl -H -c /dev/sda": "SMART overall-health self-assessment test result: PASSED\n",
     "smartctl -H -c /dev/nvme0": "SMART overall-health self-assessment test result: PASSED\n",
   });
-  const findings = await smart.run(ctx);
+  const findings = findingsOf(await smart.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /Disk health is good/);
@@ -2087,7 +2187,7 @@ test("smart: smartctl not installed is an explicit skip, not silence", async () 
     dist: detectDistro({ id: "bazzite", id_like: "fedora" }),
     run: async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true }),
   };
-  const findings = await smart.run(ctx);
+  const findings = findingsOf(await smart.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /smartmontools missing/i);
@@ -2108,7 +2208,7 @@ test("timers: an enabled timer that never fires is medium", async () => {
       timerRow("-", "n/a", "-", "n/a", "borg-backup.timer", "borg-backup.service") + "\n\n2 timers listed.",
     "systemctl is-enabled borg-backup.timer 2>/dev/null": "enabled\n",
   });
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /enabled but never running/);
@@ -2122,7 +2222,7 @@ test("timers: disabled timers showing '-' are NOT broken", async () => {
       TIMER_HEADER + "\n" + timerRow("-", "n/a", "-", "n/a", "old-thing.timer", "old-thing.service") + "\n",
     "systemctl is-enabled old-thing.timer 2>/dev/null": "disabled\n",
   });
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /healthy/);
@@ -2134,7 +2234,7 @@ test("timers: healthy timers are informational", async () => {
       TIMER_HEADER + "\n" +
       timerRow("Mon 2026-08-18 19:00:00 EEST", "1h 30min left", "Mon 2026-08-18 08:00:00 EEST", "9h ago", "dnf-makecache.timer", "dnf-makecache.service") + "\n\n1 timers listed.",
   });
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /healthy/);
@@ -2147,7 +2247,7 @@ test("timers: non-systemd stays silent", async () => {
     thresholds: loadThresholds({}),
     run: async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true }),
   };
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.equal(findings.length, 1, `a non-systemd system is an explicit skip: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "timers/skipped");
 });
@@ -2156,7 +2256,7 @@ test("ntp: synchronized clock is informational", async () => {
   const ctx = stubCtx({
     "timedatectl show -p NTPSynchronized 2>/dev/null": "NTPSynchronized=yes\n",
   });
-  const findings = await ntp.run(ctx);
+  const findings = findingsOf(await ntp.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /synchronized/);
@@ -2167,7 +2267,7 @@ test("ntp: no NTP daemon is medium", async () => {
     "timedatectl show -p NTPSynchronized 2>/dev/null": "NTPSynchronized=no\n",
     "systemctl is-active systemd-timesyncd chronyd ntpd 2>/dev/null || true": "inactive\ninactive\ninactive\n",
   });
-  const findings = await ntp.run(ctx);
+  const findings = findingsOf(await ntp.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /not kept in sync/);
@@ -2179,7 +2279,7 @@ test("ntp: daemon active but unsynchronized is medium", async () => {
     "timedatectl show -p NTPSynchronized 2>/dev/null": "NTPSynchronized=no\n",
     "systemctl is-active systemd-timesyncd chronyd ntpd 2>/dev/null || true": "active\n",
   });
-  const findings = await ntp.run(ctx);
+  const findings = findingsOf(await ntp.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /not synchronized yet/);
@@ -2192,7 +2292,7 @@ test("ntp: no timedatectl (non-systemd) is an explicit skip, not silence", async
     thresholds: loadThresholds({}),
     run: async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true }),
   };
-  const findings = await ntp.run(ctx);
+  const findings = findingsOf(await ntp.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /time sync check skipped/i);
@@ -2207,7 +2307,7 @@ test("battery: heavy wear is medium", async () => {
     "cat /sys/class/power_supply/BAT0/charge_full 2>/dev/null": "3000000\n",
     "cat /sys/class/power_supply/BAT0/charge_full_design 2>/dev/null": "5000000\n",
   });
-  const findings = await battery.run(ctx);
+  const findings = findingsOf(await battery.run(ctx));
   const wear = findings.find((f) => /lost a lot of capacity/.test(f.title));
   assert.ok(wear, "expected a wear finding");
   assert.equal(wear.severity, "medium");
@@ -2223,7 +2323,7 @@ test("battery: moderate wear is informational", async () => {
     "cat /sys/class/power_supply/BAT0/charge_full 2>/dev/null": "4000000\n",
     "cat /sys/class/power_supply/BAT0/charge_full_design 2>/dev/null": "5000000\n",
   });
-  const findings = await battery.run(ctx);
+  const findings = findingsOf(await battery.run(ctx));
   const wear = findings.find((f) => /showing wear/.test(f.title));
   assert.ok(wear, "expected a wear info finding");
   assert.equal(wear.severity, "info");
@@ -2236,9 +2336,22 @@ test("battery: no wear data produces no wear finding", async () => {
     "cat /sys/class/power_supply/BAT0/capacity 2>/dev/null": "87\n",
     "cat /sys/class/power_supply/BAT0/status 2>/dev/null": "Charging\n",
   });
-  const findings = await battery.run(ctx);
+  const findings = findingsOf(await battery.run(ctx));
   assert.equal(findings.length, 1, "only the status finding, no wear");
   assert.equal(findings[0].severity, "info");
+});
+
+test("battery: unreadable charge_full never becomes 100% wear", async () => {
+  const ctx = stubCtx({
+    "ls /sys/class/power_supply/ 2>/dev/null": "AC\nBAT0\n",
+    "cat /sys/class/power_supply/BAT0/type 2>/dev/null": "Battery\n",
+    "cat /sys/class/power_supply/BAT0/capacity 2>/dev/null": "87\n",
+    "cat /sys/class/power_supply/BAT0/status 2>/dev/null": "Charging\n",
+    "cat /sys/class/power_supply/BAT0/charge_full 2>/dev/null": "",
+    "cat /sys/class/power_supply/BAT0/charge_full_design 2>/dev/null": "5000000\n",
+  });
+  const findings = findingsOf(await battery.run(ctx));
+  assert.ok(!findings.some((f) => /lost a lot of capacity|showing wear/.test(f.title)), "missing charge_full must not report wear");
 });
 
 test("smart: unreadable devices without root are explained, not silent", async () => {
@@ -2251,7 +2364,7 @@ test("smart: unreadable devices without root are explained, not silent", async (
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await smart.run(ctx);
+  const findings = findingsOf(await smart.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /needs root/);
@@ -2260,7 +2373,7 @@ test("smart: unreadable devices without root are explained, not silent", async (
 test("memory: missing free is an explicit skip, not a silent all-clear", async () => {
   const ctx = stubCtx({});
   ctx.run = async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true });
-  const findings = await memory.run(ctx);
+  const findings = findingsOf(await memory.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /memory check skipped/i);
@@ -2269,7 +2382,7 @@ test("memory: missing free is an explicit skip, not a silent all-clear", async (
 test("ntp: missing timedatectl (non-systemd) is an explicit skip", async () => {
   const ctx = stubCtx({});
   ctx.run = async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true });
-  const findings = await ntp.run(ctx);
+  const findings = findingsOf(await ntp.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /time sync check skipped/i);
@@ -2280,7 +2393,7 @@ test("updates: package manager missing is an explicit skip, not silence", async 
   ctx.osRelease = { id: "debian", id_like: "" };
   ctx.dist = detectDistro(ctx.osRelease);
   ctx.run = async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true });
-  const findings = await updates.run(ctx);
+  const findings = findingsOf(await updates.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /update check skipped/i);
@@ -2289,7 +2402,7 @@ test("updates: package manager missing is an explicit skip, not silence", async 
 test("smart: missing smartctl is an explicit skip with an install hint", async () => {
   const ctx = stubCtx({});
   ctx.run = async () => ({ ok: false, code: -1, stdout: "", stderr: "", missing: true });
-  const findings = await smart.run(ctx);
+  const findings = findingsOf(await smart.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /smartmontools missing/i);
@@ -2298,8 +2411,20 @@ test("smart: missing smartctl is an explicit skip with an install hint", async (
 
 test("thermal: no thermal zones is an explicit skip", async () => {
   const ctx = stubCtx({});
-  const findings = await thermal.run(ctx);
+  const findings = findingsOf(await thermal.run(ctx));
   assert.ok(findings.some((f) => /temperature check skipped/i.test(f.title)), "explains why temperatures are unknown");
+});
+
+test("audio: container has no own sound session and is skipped with a policy reason", async () => {
+  const ctx = stubCtx({
+    "systemd-detect-virt --container 2>/dev/null": "podman\n",
+  });
+  const out = await audio.run(ctx);
+  assert.equal(out.state, "SKIPPED");
+  assert.deepEqual(out.reasons.map((r) => r.code), ["POLICY_SKIP"]);
+  assert.equal(out.findings[0].code, "audio/skipped");
+  assert.match(out.findings[0].detail, /container/i);
+  assert.equal(out.findings[0].severity, "info");
 });
 
 test("audio: no sound server running is a medium finding with a distro-aware fix", async () => {
@@ -2307,9 +2432,13 @@ test("audio: no sound server running is a medium finding with a distro-aware fix
     osRelease: { id: "fedora", id_like: "fedora" },
     dist: detectDistro({ id: "fedora", id_like: "fedora" }),
     thresholds: {},
-    run: async () => ({ ok: true, code: 0, stdout: "down\n", stderr: "" }),
+    run: async (cmd) => {
+      if (cmd.includes("systemd-detect-virt")) return { ok: true, code: 0, stdout: "none\n", stderr: "" };
+      if (cmd.includes("/.dockerenv")) return { ok: false, code: 1, stdout: "", stderr: "" };
+      return { ok: true, code: 0, stdout: "down\n", stderr: "" };
+    },
   };
-  const findings = await audio.run(ctx);
+  const findings = findingsOf(await audio.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /No sound server is running/);
@@ -2322,18 +2451,20 @@ test("audio: server up with a real sink is healthy; dummy sink is not", async ()
     dist: detectDistro({ id: "ubuntu", id_like: "debian" }),
     thresholds: {},
     run: async (cmd) => {
+      if (cmd.includes("systemd-detect-virt")) return { ok: true, code: 0, stdout: "none\n", stderr: "" };
+      if (cmd.includes("/.dockerenv")) return { ok: false, code: 1, stdout: "", stderr: "" };
       if (cmd.includes("pgrep -x pipewire")) return { ok: true, code: 0, stdout: "up\n", stderr: "" };
       if (cmd.includes("command -v pactl")) return { ok: true, code: 0, stdout: "yes\n", stderr: "" };
       if (cmd.includes("pactl list sinks short")) return { ok: true, code: 0, stdout: sinksOut, stderr: "" };
       return { ok: true, code: 0, stdout: "down\n", stderr: "" };
     },
   });
-  const healthy = await audio.run(makeCtx("0\talsa_output.pci-0000_00_1f.3.analog-stereo\tRUNNING\n"));
+  const healthy = findingsOf(await audio.run(makeCtx("0\talsa_output.pci-0000_00_1f.3.analog-stereo\tRUNNING\n")));
   assert.equal(healthy.length, 1);
-  assert.match(healthy[0].title, /Audio is working/);
+  assert.match(healthy[0].title, /Audio output is available/);
   assert.equal(healthy[0].severity, "info");
 
-  const dummy = await audio.run(makeCtx("0\tauto_null\tRUNNING\n"));
+  const dummy = findingsOf(await audio.run(makeCtx("0\tauto_null\tRUNNING\n")));
   assert.equal(dummy.length, 1);
   assert.equal(dummy[0].severity, "medium");
   assert.match(dummy[0].title, /No audio output device detected/);
@@ -2346,7 +2477,7 @@ test("containers: no runtime installed is informational with an install hint", a
     thresholds: {},
     run: async () => ({ ok: true, code: 0, stdout: "", stderr: "" }),
   };
-  const findings = await containers.run(ctx);
+  const findings = findingsOf(await containers.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /No container runtime installed/);
@@ -2365,7 +2496,7 @@ test("containers: docker installed but daemon stopped is medium", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await containers.run(ctx);
+  const findings = findingsOf(await containers.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /Docker daemon is not running/);
@@ -2384,7 +2515,7 @@ test("containers: podman usable is reported healthy", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await containers.run(ctx);
+  const findings = findingsOf(await containers.run(ctx));
   assert.equal(findings.length, 1);
   assert.match(findings[0].title, /Container runtimes are ready/);
 });
@@ -2396,7 +2527,7 @@ test("containerdisk: large podman image storage is flagged medium", async () => 
     if (cmd === "podman system df 2>/dev/null") return { ok: true, code: 0, stdout: "TYPE           TOTAL   ACTIVE  SIZE      RECLAIMABLE\nImages             25      3    25.0GB    22.0GB (88%)\nContainers         4      1     150MB     100MB (66%)\nLocal Volumes      3      1     200MB      50MB (25%)\n", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await containerdisk.run(ctx);
+  const findings = findingsOf(await containerdisk.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].title, /25\.0 GB/);
@@ -2405,7 +2536,7 @@ test("containerdisk: large podman image storage is flagged medium", async () => 
 test("containerdisk: no runtime installed is an info skip", async () => {
   const ctx = stubCtx({});
   ctx.thresholds = { containerWarnGB: 20, containerHighGB: 50 };
-  const findings = await containerdisk.run(ctx);
+  const findings = findingsOf(await containerdisk.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].title, /container storage check skipped/i);
@@ -2421,7 +2552,7 @@ test("crash: many reboots in a week is flagged", async () => {
     if (cmd.includes("coredumpctl")) return { ok: false, code: 1, stdout: "", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   assert.ok(findings.length > 0, "expected at least one finding");
   assert.match(findings[0].title, /reboot/i);
   assert.equal(findings[0].severity, "high");
@@ -2447,7 +2578,7 @@ test("crash: the Intel machine-check boot banner is not a kernel panic", async (
     }
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   assert.ok(
     !findings.some((f) => f.code === "crash/panic"),
     "a boot banner must not be reported as a kernel panic",
@@ -2467,7 +2598,7 @@ test("crash: many reboots explained by an auto-update mechanism are not alarming
     if (cmd.includes("coredumpctl")) return { ok: false, code: 1, stdout: "", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   assert.equal(findings.length, 1);
   assert.notEqual(findings[0].severity, "high");
   assert.match(findings[0].title, /reboot/i);
@@ -2486,7 +2617,7 @@ test("crash: a real kernel panic is high even when an auto-update mechanism exis
     if (cmd.includes("coredumpctl")) return { ok: false, code: 1, stdout: "", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   const panic = findings.find((f) => f.code === "crash/panic");
   assert.ok(panic, "expected a panic finding");
   assert.equal(panic.severity, "high");
@@ -2500,7 +2631,7 @@ test("crash: coredumps are reported", async () => {
     if (cmd.includes("coredumpctl")) return { ok: true, code: 0, stdout: "TIME                          PID   UID   GID   SIG     EXE\nMon 2026-08-18 10:00:00      1234  1000  1000  SIGSEGV  /usr/bin/foo\nMon 2026-08-18 11:00:00      5678  1000  1000  SIGABRT  /usr/bin/bar\n", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   assert.ok(findings.some((f) => /crash/i.test(f.title)), "expected a crash finding");
 });
 
@@ -2514,7 +2645,7 @@ test("crash: SIGTRAP coredumps (debuggers/emulators) are NOT crashes", async () 
     if (cmd.includes("coredumpctl")) return { ok: true, code: 0, stdout: "TIME                          PID   UID   GID   SIG     EXE\nMon 2026-08-18 10:00:00      1234  1000  1000  SIGTRAP  /usr/bin/gdb\nMon 2026-08-18 10:05:00      1235  1000  1000  SIGTRAP  /usr/bin/qemu-system-x86\n", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   assert.ok(!findings.some((f) => /crash/i.test(f.title)), "debugger SIGTRAP cores must not be reported as crashes");
 });
 
@@ -2525,7 +2656,7 @@ test("crash: real crash signals (SIGSEGV/SIGABRT/SIGBUS) are still crashes", asy
     if (cmd.includes("coredumpctl")) return { ok: true, code: 0, stdout: "TIME                          PID   UID   GID   SIG     EXE\nMon 2026-08-18 10:00:00      1234  1000  1000  SIGSEGV  /usr/bin/foo\nMon 2026-08-18 10:02:00      1235  1000  1000  SIGBUS   /usr/bin/bar\nMon 2026-08-18 10:04:00      1236  1000  1000  SIGABRT  /usr/bin/baz\n", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   const finding = findings.find((f) => /crash/i.test(f.title));
   assert.ok(finding, "expected a crash finding for real signals");
   assert.doesNotMatch(finding.evidence, /SIGTRAP/, "SIGTRAP cores must not appear in crash evidence");
@@ -2570,7 +2701,7 @@ test("smart: FAILED health with a non-zero smartctl exit is still reported", asy
     if (cmd.includes("smartctl -H -c")) return { ok: false, code: 8, stdout: "SMART overall-health self-assessment test result: FAILED!\n", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await smart.run(ctx);
+  const findings = findingsOf(await smart.run(ctx));
   const failing = findings.find((f) => f.code === "smart/failing");
   assert.ok(failing, "a failing disk must be reported even when smartctl exits non-zero");
   assert.equal(failing.severity, "high");
@@ -2590,7 +2721,7 @@ test("crash: many boots outside the window are not flagged", async () => {
     }
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   assert.ok(!findings.some((f) => /reboot/i.test(f.title)), "lifetime boot count must not be reported as recent reboots");
 });
 
@@ -2617,7 +2748,7 @@ test("crash: crashes concentrated in one program do not blame the hardware", asy
     }
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   const f = findings.find((x) => x.code === "crash/coredumps");
   assert.ok(f, "expected a coredump finding");
   assert.match(f.detail, /26 of them from `LinVisor \(WebKitWebProcess\)`/, "the app, not the helper process");
@@ -2651,7 +2782,7 @@ test("crash: a single helper crash names the app that owns the webview", async (
     }
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   const f = findings.find((x) => x.code === "crash/coredumps");
   assert.ok(f);
   assert.match(f.detail, /all from `org\.mozilla\.firefox \(WebKitWebProcess\)`/);
@@ -2668,7 +2799,7 @@ test("crash: crashes across unrelated programs do point at the hardware", async 
     }
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   const f = findings.find((x) => x.code === "crash/coredumps");
   assert.match(f.detail, /bad RAM/);
   assert.match(f.fix, /memtest/);
@@ -2683,7 +2814,7 @@ test("crash: SIGTRAP cores are filtered in the JSON path too", async () => {
     }
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   assert.ok(!findings.some((f) => /crash/i.test(f.title)));
 });
 
@@ -2701,7 +2832,7 @@ test("crash: the table fallback still groups by executable", async () => {
     }
     return { ok: false, code: 1, stdout: "", stderr: "" };
   };
-  const findings = await crash.run(ctx);
+  const findings = findingsOf(await crash.run(ctx));
   const f = findings.find((x) => x.code === "crash/coredumps");
   assert.ok(f, "the fallback must still produce a finding");
   assert.match(f.detail, /WebKitWebProcess/);
@@ -2713,7 +2844,7 @@ test("network: missing getent is a skip, not a false DNS failure", async () => {
     "ip route show default 2>/dev/null": "default via 192.168.1.1 dev wlan0\n",
     "getent ahostsv4 kernel.org 2>&1 | head -1": "/bin/sh: 1: getent: not found\n",
   });
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   const skip = findings.find((f) => f.code === "network/skipped");
   assert.ok(skip, "expected a network/skipped finding");
   assert.equal(skip.severity, "info");
@@ -2721,14 +2852,14 @@ test("network: missing getent is a skip, not a false DNS failure", async () => {
 });
 
 test("disk: an unusable df is an explicit skip, not silence", async () => {
-  const findings = await disk.run(stubCtx({}));
+  const findings = findingsOf(await disk.run(stubCtx({})));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "disk/skipped");
   assert.equal(findings[0].severity, "info");
 });
 
 test("inodes: an unusable df -i is an explicit skip, not silence", async () => {
-  const findings = await inodes.run(stubCtx({}));
+  const findings = findingsOf(await inodes.run(stubCtx({})));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "inodes/skipped");
   assert.equal(findings[0].severity, "info");
@@ -2745,10 +2876,11 @@ test("firmware: fwupd 2.x no-update listing is informational", async () => {
       " • Synthetic UEFI dbx",
     ].join("\n"),
   });
-  const findings = await firmware.run(ctx);
+  const findings = findingsOf(await firmware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "firmware/none");
   assert.equal(findings[0].severity, "info");
+  assert.match(findings[0].title, /No pending firmware updates detected/);
 });
 
 test("firmware: a pending device wins over the no-update header", async () => {
@@ -2762,7 +2894,7 @@ test("firmware: a pending device wins over the no-update header", async () => {
       " • Synthetic Firmware has updates: 1.2.3 → 1.2.4",
     ].join("\n"),
   });
-  const findings = await firmware.run(ctx);
+  const findings = findingsOf(await firmware.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "firmware/pending");
   assert.equal(findings[0].severity, "medium");
@@ -2772,7 +2904,7 @@ test("flatpak: failed discovery is a skip, never 'up to date'", async () => {
   // Both the --columns query and the legacy fallback fail (permission, missing
   // metadata, broken remote). The old code counted zero rows and claimed health.
   const ctx = stubCtx({});
-  const findings = await flatpak.run(ctx);
+  const findings = findingsOf(await flatpak.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "flatpak/skipped");
   assert.equal(findings[0].severity, "info");
@@ -2788,7 +2920,7 @@ test("flatpak: a failed legacy fallback with an empty result is still a skip", a
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await flatpak.run(ctx);
+  const findings = findingsOf(await flatpak.run(ctx));
   assert.equal(findings[0].code, "flatpak/skipped");
 });
 
@@ -2796,7 +2928,7 @@ test("flatpak: a successful empty legacy query confirms no updates", async () =>
   const ctx = stubCtx({
     "flatpak remote-ls --updates 2>/dev/null": "",
   });
-  const findings = await flatpak.run(ctx);
+  const findings = findingsOf(await flatpak.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "flatpak/none");
   assert.equal(findings[0].severity, "info");
@@ -2806,7 +2938,7 @@ test("thermal: unreadable sensor values are a skip, not 0°C healthy", async () 
   const ctx = stubCtx({
     "for z in /sys/class/thermal/thermal_zone*; do [ -f \"$z/type\" ] && [ -f \"$z/temp\" ] && echo \"$(cat \"$z/type\"):$(cat \"$z/temp\")\"; done 2>/dev/null": "x86_pkg_temp:not-a-number\nacpitz:0\n",
   });
-  const findings = await thermal.run(ctx);
+  const findings = findingsOf(await thermal.run(ctx));
   assert.ok(!findings.some((f) => f.code === "thermal/ok"), "0°C is not a healthy CPU");
   assert.ok(findings.some((f) => f.code === "thermal/skipped"));
 });
@@ -2817,13 +2949,15 @@ test("audio: a failed pactl query is a skip, not 'no output device'", async () =
     dist: detectDistro({ id: "ubuntu", id_like: "debian" }),
     thresholds: {},
     run: async (cmd) => {
+      if (cmd.includes("systemd-detect-virt")) return { ok: true, code: 0, stdout: "none\n", stderr: "" };
+      if (cmd.includes("/.dockerenv")) return { ok: false, code: 1, stdout: "", stderr: "" };
       if (cmd.includes("pgrep -x pipewire")) return { ok: true, code: 0, stdout: "up\n", stderr: "" };
       if (cmd.includes("command -v pactl")) return { ok: true, code: 0, stdout: "yes\n", stderr: "" };
       if (cmd.includes("pactl list sinks short")) return { ok: false, code: 1, stdout: "", stderr: "Connection failure" };
       return { ok: true, code: 0, stdout: "down\n", stderr: "" };
     },
   };
-  const findings = await audio.run(ctx);
+  const findings = findingsOf(await audio.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "audio/sinks-skipped");
   assert.doesNotMatch(findings[0].title, /No audio output device/i);
@@ -2841,7 +2975,7 @@ test("battery: a missing capacity file is unknown, not 0%", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await battery.run(ctx);
+  const findings = findingsOf(await battery.run(ctx));
   assert.ok(!findings.some((f) => f.code === "battery/low"), "missing capacity must not become 0%");
 });
 
@@ -2850,7 +2984,7 @@ test("timers: an unreadable is-enabled state is a skip, not 'all scheduled'", as
     "systemctl list-timers --all --no-pager --plain 2>/dev/null":
       TIMER_HEADER + "\n" + timerRow("-", "n/a", "-", "n/a", "borg-backup.timer", "borg-backup.service") + "\n",
   });
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "timers/skipped");
   assert.doesNotMatch(findings[0].title, /healthy/i);
@@ -2862,7 +2996,7 @@ test("containerdisk: an installed runtime whose storage query fails is not 'not 
     if (cmd === "command -v podman 2>/dev/null") return { ok: true, code: 0, stdout: "/usr/bin/podman\n", stderr: "" };
     return { ok: false, code: 1, stdout: "", stderr: "storage error" };
   };
-  const findings = await containerdisk.run(ctx);
+  const findings = findingsOf(await containerdisk.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "containerdisk/skipped");
   assert.match(findings[0].detail, /installed/i);
@@ -2881,7 +3015,7 @@ test("timers: a disabled timer (is-enabled exit 1) is not an unknown state", asy
     }
     return inner(cmd);
   };
-  const findings = await timers.run(ctx);
+  const findings = findingsOf(await timers.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "timers/ok");
 });
@@ -2891,7 +3025,7 @@ test("gpu: lspci installed but no display device is 'no GPU', not 'lspci unavail
     "lspci -nn 2>/dev/null | grep -iE 'vga|3d|display'": "",
     "ls /dev/dri/ 2>/dev/null": "",
   });
-  const findings = await gpu.run(ctx);
+  const findings = findingsOf(await gpu.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "gpu/none");
   assert.doesNotMatch(findings[0].title, /lspci.*not available/i);

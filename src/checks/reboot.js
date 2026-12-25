@@ -2,7 +2,7 @@
 import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { detectContainer } from "./shared.js";
+import { detectContainer, checkOutcome, probeFailureReason } from "./shared.js";
 
 /** Split a kernel version into its numeric parts, e.g. "6.8.9-300.fc40" → [6, 8, 9, 300, 40]. */
 export function parseKernelVersion(v) {
@@ -43,29 +43,42 @@ export const reboot = defineCheck({
   // meaningless — the "updates" check covers image upgrades instead.
   skipOnAtomic: true,
   atomicReason: "Atomic systems deploy a single image; kernel comparison against /boot is meaningless (see the 'updates' check for image upgrades).",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:uname -r 2>/dev/null",
+    "cmd:/boot/vmlinuz-* resolved list (readlink/sort/sed)",
+    "file:/var/run/reboot-required presence (optional)",
+    "cmd:container markers via detectContainer",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
     // The runner already skips this via `skipOnAtomic` on atomic systems and
     // records a reason; this guard is a belt-and-suspenders so the check is
     // also self-contained (e.g. when called directly in tests or by plugins).
-    if (ctx.dist.imageBased) return findings;
+    if (ctx.dist.imageBased) {
+      return checkOutcome("SKIPPED", { reasons: ["POLICY_SKIP"] });
+    }
 
     // A container has no /boot of its own and no reboot concept: the kernel
     // list is empty because it is the host's, so comparing against it printed
     // "No reboot needed" on a machine that cannot reboot at all.
     const { inContainer, virtType } = await detectContainer(ctx);
     if (inContainer) {
-      findings.push(finding({
-        severity: "info",
-        code: "reboot/skipped",
-        title: "Reboot check skipped (container)",
-        detail: "This is a container: it has no kernels of its own to compare against and no reboot concept, so the check stays quiet.",
-        evidence: `container detected: ${virtType && virtType !== "none" ? virtType : "container marker"}`,
-        fix: null,
-        confidence: "high",
-      }));
-      return findings;
+      return checkOutcome("SKIPPED", {
+        reasons: ["POLICY_SKIP"],
+        findings: [finding({
+          severity: "info",
+          code: "reboot/skipped",
+          title: "Reboot check skipped (container)",
+          detail: "This is a container: it has no kernels of its own to compare against and no reboot concept, so the check stays quiet.",
+          evidence: `container detected: ${virtType && virtType !== "none" ? virtType : "container marker"}`,
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     const [bootedRes, kernelsRes, rebootFile] = await Promise.all([
@@ -73,7 +86,11 @@ export const reboot = defineCheck({
       ctx.run("for f in /boot/vmlinuz-*; do readlink -f \"$f\"; done 2>/dev/null | sort -u | sed 's|.*/vmlinuz-||'"),
       ctx.run("[ -f /var/run/reboot-required ] && cat /var/run/reboot-required 2>/dev/null"),
     ]);
-    if (!bootedRes.ok || !bootedRes.stdout.trim()) return findings;
+    if (!bootedRes.ok || !bootedRes.stdout.trim()) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [bootedRes.ok ? "SOURCE_UNREADABLE" : probeFailureReason(bootedRes)],
+      });
+    }
 
     const booted = bootedRes.stdout.trim();
     const installed = lines(kernelsRes.stdout);
@@ -82,19 +99,26 @@ export const reboot = defineCheck({
 
     // No installed kernel could be read (an unmounted /boot, a chroot): we
     // cannot say the running kernel is the newest, so stay silent.
-    if (installed.length === 0 && !rebootRequired) return findings;
+    if (installed.length === 0 && !rebootRequired) {
+      const reason = kernelsRes.timedOut || kernelsRes.truncated
+        ? probeFailureReason(kernelsRes)
+        : "SOURCE_UNREADABLE";
+      return checkOutcome("UNAVAILABLE", { reasons: [reason] });
+    }
 
     if (!newer && !rebootRequired) {
-      findings.push(finding({
-        severity: "info",
-        code: "reboot/ok",
-        title: "No reboot needed",
-        detail: "The running kernel is the newest installed, and no restart is pending.",
-        evidence: `booted: ${booted}`,
-        fix: null,
-        confidence: "high",
-      }));
-      return findings;
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity: "info",
+          code: "reboot/ok",
+          title: "No reboot needed",
+          detail: "No newer versioned kernel was found in /boot and /var/run/reboot-required is absent. Other pending-restart markers were not checked.",
+          evidence: `booted: ${booted}`,
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     const parts = [];
@@ -105,17 +129,21 @@ export const reboot = defineCheck({
       parts.push("/var/run/reboot-required indicates a restart is needed to finish applying updates.");
     }
 
-    findings.push(finding({
-      severity: "medium",
-      code: "reboot/required",
-      title: "A reboot is required",
-      detail: parts.join(" "),
-      evidence: [`booted: ${booted}`, newer ? `newest installed: ${newer}` : null, rebootRequired ? "reboot-required: yes" : null]
-        .filter(Boolean)
-        .join("\n"),
-      fix: "Reboot when convenient to activate the new kernel. Check what changed after booting with `journalctl -b -1 | head`.",
-      confidence: "high",
-    }));
-    return findings;
+    return checkOutcome("FINDINGS", {
+      requiredComplete: true,
+      findings: [finding({
+        severity: "medium",
+        code: "reboot/required",
+        title: "A reboot is required",
+        detail: parts.join(" "),
+        evidence: [`booted: ${booted}`, newer ? `newest installed: ${newer}` : null, rebootRequired ? "reboot-required: yes" : null]
+          .filter(Boolean)
+          .join("\n"),
+        fix: (newer
+          ? "Reboot when convenient to activate the new kernel."
+          : "Reboot when convenient to finish applying updates.") + " Check what changed after booting with `journalctl -b -1 | head`.",
+        confidence: "high",
+      })],
+    });
   },
 });

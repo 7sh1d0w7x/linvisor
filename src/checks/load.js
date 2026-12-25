@@ -3,7 +3,7 @@ import { lines, num, plural } from "../utils.js";
 
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { detectContainer } from "./shared.js";
+import { detectContainer, checkOutcome, chooseFailureReason } from "./shared.js";
 
 /** Parse one PSI file: "some avg10=12.34 ..." → number, or null. */
 function parsePressure(text) {
@@ -33,8 +33,19 @@ export const load = defineCheck({
   id: "load",
   title: "CPU load",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "file:/proc/loadavg",
+    "cmd:nproc",
+    "cmd:systemd-detect-virt --container + /.dockerenv,/run/.containerenv container markers",
+  ],
+  optionalSources: [
+    "file:/proc/pressure/cpu",
+    "file:/proc/pressure/io",
+    "file:/proc/pressure/memory (PSI stall attribution when load is elevated)",
+  ],
   async run(ctx) {
-    const findings = [];
     const t = ctx.thresholds;
 
     // /proc/loadavg is not namespaced: inside a container it is the HOST's load
@@ -43,40 +54,85 @@ export const load = defineCheck({
     // images did it — so the check says so and stays quiet there.
     const { inContainer, virtType } = await detectContainer(ctx);
     if (inContainer) {
-      findings.push(finding({
-        severity: "info",
-        code: "load/skipped",
-        title: "CPU load check skipped (container)",
-        detail: "This looks like a container, and `/proc/loadavg` inside one is the host's load average, not this container's. Comparing it against the container's CPU count would invent an overloaded system, so the check stays quiet. Run it on the host for a real number.",
-        evidence: `container detected: ${virtType && virtType !== "none" ? virtType : "container marker"}`,
-        fix: null,
-        confidence: "high",
-      }));
-      return findings;
+      return checkOutcome("SKIPPED", {
+        reasons: ["POLICY_SKIP"],
+        findings: [finding({
+          severity: "info",
+          code: "load/skipped",
+          title: "CPU load check skipped (container)",
+          detail: "This looks like a container, and `/proc/loadavg` inside one is the host's load average, not this container's. Comparing it against the container's CPU count would invent an overloaded system, so the check stays quiet. Run it on the host for a real number.",
+          evidence: `container detected: ${virtType && virtType !== "none" ? virtType : "container marker"}`,
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
+    const skippedFinding = (detail, evidence) => finding({
+      severity: "info",
+      code: "load/skipped",
+      title: "CPU load check skipped",
+      detail,
+      evidence,
+      fix: null,
+      confidence: "medium",
+    });
+
     const [loadRes, nprocRes] = await Promise.all([ctx.run("cat /proc/loadavg"), ctx.run("nproc")]);
-    if (!loadRes.ok || !nprocRes.ok) return findings;
+    if (!loadRes.ok || !nprocRes.ok) {
+      const reason = chooseFailureReason([loadRes, nprocRes].filter((r) => !r.ok));
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [reason],
+        findings: [skippedFinding(
+          "`/proc/loadavg` or `nproc` could not be read, so CPU load could not be measured. No clean result is claimed.",
+          `load probe unavailable: ${reason}`,
+        )],
+      });
+    }
 
     const fields = lines(loadRes.stdout)[0]?.split(/\s+/) || [];
-    const load1 = num(fields[0]);
+    if (!fields.length || !/^\d+(?:\.\d+)?$/.test(fields[0])) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [skippedFinding(
+          "`/proc/loadavg` did not return a readable load figure, so CPU load could not be measured. No clean result is claimed.",
+          "cat /proc/loadavg: unreadable output",
+        )],
+      });
+    }
+    const load1 = Number(fields[0]);
     const cpus = num(nprocRes.stdout);
-    if (cpus === 0 || load1 === 0) return findings;
+    if (cpus <= 0) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [skippedFinding(
+          "`nproc` did not return a usable CPU count, so CPU load could not be normalised. No clean result is claimed.",
+          "nproc: unreadable output",
+        )],
+      });
+    }
+    if (load1 === 0) {
+      return checkOutcome("PASS", { requiredComplete: true });
+    }
 
     const ratio = load1 / cpus;
-    if (ratio < t.loadWarnRatio) return findings;
+    if (ratio < t.loadWarnRatio) {
+      return checkOutcome("PASS", { requiredComplete: true });
+    }
 
     if (ratio < t.loadHighRatio) {
-      findings.push(finding({
-        severity: "info",
-        code: "load/busy",
-        title: "Load is elevated but not critical",
-        detail: `Load average is ${load1.toFixed(2)} on ${plural(cpus, "core")}. The system is working and still has headroom, but load also counts I/O wait — check CPU and disk if it feels slow.`,
-        evidence: `load average: ${fields.join(" ")}`,
-        fix: null,
-        confidence: "high",
-      }));
-      return findings;
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity: "info",
+          code: "load/busy",
+          title: "Load is elevated but not critical",
+          detail: `Load average is ${load1.toFixed(2)} on ${plural(cpus, "core")}. This is below the overload threshold, but load also counts I/O wait — check CPU and disk if it feels slow.`,
+          evidence: `load average: ${fields.join(" ")}`,
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     // Load average counts runnable tasks AND tasks in uninterruptible sleep, so
@@ -92,29 +148,33 @@ export const load = defineCheck({
     const severity = ratio >= t.loadCriticalRatio ? "high" : "medium";
 
     if (available.length === 0 || (significant.length === 0 && available.length < 3)) {
-      findings.push(finding({
-        severity,
-        code: "load/overloaded",
-        title: "System load is high",
-        detail: `The 1-minute load average is ${load1.toFixed(2)} on a system with ${plural(cpus, "CPU core")}. Load average counts both runnable tasks and tasks in uninterruptible sleep, so it cannot tell CPU contention from I/O or memory stalls. PSI (${available.length ? "only partly readable" : "unavailable"}) does not let us separate them.`,
-        evidence,
-        fix: "Check both CPU and I/O: `ps aux --sort=-%cpu | head` and `ps -eo state,pid,args | awk '$1 ~ /D/'`; `dmesg | tail` often names the blocked device.",
-        confidence: "medium",
-      }));
-      return findings;
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity,
+          code: "load/overloaded",
+          title: "System load is high",
+          detail: `The 1-minute load average is ${load1.toFixed(2)} on a system with ${plural(cpus, "CPU core")}. Load average counts both runnable tasks and tasks in uninterruptible sleep, so it cannot tell CPU contention from I/O or memory stalls. PSI (${available.length ? "only partly readable" : "unavailable"}) does not let us separate them.`,
+          evidence,
+          fix: "Check both CPU and I/O: `ps aux --sort=-%cpu | head` and `ps -eo state,pid,args | awk '$1 ~ /D/'`; `dmesg | tail` often names the blocked device.",
+          confidence: "medium",
+        })],
+      });
     }
 
     if (significant.length === 0) {
-      findings.push(finding({
-        severity: "info",
-        code: "load/busy",
-        title: "Load average is high but no stall is visible",
-        detail: `Load average is ${load1.toFixed(2)} on ${plural(cpus, "core")}, but PSI shows no significant CPU, I/O or memory stall (all below ${floor}%). Load can count short-lived runnable tasks; check again if the desktop feels slow.`,
-        evidence,
-        fix: null,
-        confidence: "high",
-      }));
-      return findings;
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity: "info",
+          code: "load/busy",
+          title: "Load average is high but no stall is visible",
+          detail: `Load average is ${load1.toFixed(2)} on ${plural(cpus, "core")}, but the PSI 10-second average shows no significant CPU, I/O or memory stall (all below ${floor}%). Load can count short-lived runnable tasks; check again if the desktop feels slow.`,
+          evidence,
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     const names = significant.map(([n]) => n);
@@ -142,15 +202,17 @@ export const load = defineCheck({
         : top === "io"
           ? "Find processes in uninterruptible I/O wait with `ps -eo state,pid,args | awk '$1 ~ /D/'` and check `dmesg | tail`; a failing disk or a slow network mount is common."
           : "Check `free -h` and close memory-heavy apps; if swap is on a disk, sustained memory pressure also causes I/O wait.";
-    findings.push(finding({
-      severity,
-      code: "load/overloaded",
-      title,
-      detail,
-      evidence,
-      fix,
-      confidence: "high",
-    }));
-    return findings;
+    return checkOutcome("FINDINGS", {
+      requiredComplete: true,
+      findings: [finding({
+        severity,
+        code: "load/overloaded",
+        title,
+        detail,
+        evidence,
+        fix,
+        confidence: "high",
+      })],
+    });
   },
 });

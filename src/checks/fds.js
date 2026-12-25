@@ -2,6 +2,7 @@
 import { lines, shq } from "../utils.js";
 import { finding } from "../findings.js";
 import { defineCheck } from "./define.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * File-descriptor pressure: the classic "server dies mysteriously" cause.
@@ -25,11 +26,22 @@ export const fds = defineCheck({
   title: "File descriptor pressure",
   category: "system",
   appliesTo: ["server"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "file:/proc/sys/fs/file-nr (via cat /proc/sys/fs/file-nr 2>/dev/null)",
+    "cmd:for p in /proc/[0-9]*; do n=$(ls \"$p/fd\" 2>/dev/null | wc -l); [ \"$n\" -gt 0 ] && echo \"$n ${p##*/}\"; done | sort -rn | head -3",
+    "file:/proc/<pid>/limits",
+    "file:/proc/<pid>/comm",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
+    let fileNrReason = null;
 
     // --- System-wide (only when file-max is a real bound) ---
     const res = await ctx.run("cat /proc/sys/fs/file-nr 2>/dev/null");
+    if (!res.ok) fileNrReason = probeFailureReason(res);
     if (res.ok) {
       const [alloc, , max] = res.stdout.trim().split(/\s+/).map(Number);
       const SANE_MAX = 2 ** 31;
@@ -37,22 +49,25 @@ export const fds = defineCheck({
         const ratio = alloc / max;
         if (ratio >= 0.9) {
           const pct = Math.round(ratio * 100);
-          return [finding({
-            severity: ratio >= 0.95 ? "high" : "medium",
-            code: "fds/exhausted",
-            title: `File handles nearly exhausted (${pct}% used)`,
-            detail: `${alloc.toLocaleString("en-US")} of ${max.toLocaleString("en-US")} file handles are allocated (${pct}% of the kernel limit). New opens will soon fail with "Too many open files" across every process on the machine.`,
-            evidence: `file-nr: ${res.stdout.trim()}`,
-            fix: "Find the hungriest process (`ls /proc/*/fd | sort | uniq -c | sort -rn | head`), then raise the limit (`sysctl -w fs.file-max=<n>`, persisted in /etc/sysctl.conf) or fix the leak.",
-            confidence: "high",
-          })];
+          return checkOutcome("FINDINGS", {
+            requiredComplete: true,
+            findings: [finding({
+              severity: ratio >= 0.95 ? "high" : "medium",
+              code: "fds/exhausted",
+              title: `File handles nearly exhausted (${pct}% used)`,
+              detail: `${alloc.toLocaleString("en-US")} of ${max.toLocaleString("en-US")} file handles are allocated (${pct}% of the kernel limit). Once the system-wide limit is reached, new opens can fail with ENFILE ("Too many open files in system") across every process on the machine.`,
+              evidence: `file-nr: ${res.stdout.trim()}`,
+              fix: "Find the hungriest process (`for p in /proc/[0-9]*; do n=$(ls \"$p/fd\" 2>/dev/null | wc -l); [ \"$n\" -gt 0 ] && echo \"$n ${p##*/}\"; done | sort -rn | head`), then raise the limit (`sysctl -w fs.file-max=<n>`, persisted in /etc/sysctl.conf) or fix the leak.",
+              confidence: "high",
+            })],
+          });
         }
       }
     }
 
     // --- Per-process pressure against RLIMIT_NOFILE ---
     const top = await ctx.run(TOP_FD_HOLDERS);
-    if (!top.ok) return findings;
+    if (!top.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(top)] });
     for (const line of lines(top.stdout)) {
       const [countStr, pid] = line.trim().split(/\s+/);
       const count = Number(countStr);
@@ -79,6 +94,13 @@ export const fds = defineCheck({
       }));
       break; // one clear culprit is enough
     }
-    return findings;
+    if (fileNrReason) {
+      return findings.length
+        ? checkOutcome("PARTIAL", { reasons: [fileNrReason], findings })
+        : checkOutcome("PARTIAL", { reasons: [fileNrReason] });
+    }
+    return findings.length
+      ? checkOutcome("FINDINGS", { findings, requiredComplete: true })
+      : checkOutcome("PASS", { requiredComplete: true });
   },
 });

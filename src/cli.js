@@ -20,7 +20,7 @@ import { aiSummary } from "./llm.js";
 import { pushReport, validatePushUrl, redactUrl } from "./fleet.js";
 import { startWeb } from "./web.js";
 import { score, scoreBreakdown, loadHistory, diffSinceLast, saveRun, previousScore, changeMessage, isHistoryDisabled, compatibleRuns, comparableRuns, scoreComparableRuns, latestEvidenceRun, cleanStreak, SCORING_VERSION } from "./history.js";
-import { buildSupportBundle, writeSupportBundle, supportMessage, scrub, scrubFinding, scrubDeep } from "./support.js";
+import { buildSupportBundle, writeSupportBundle, supportMessage, scrub, scrubFinding, scrubDeep, scrubReportForShare } from "./support.js";
 import { createRecorder, recordPath } from "./record.js";
 import { loadIgnore, loadIgnoreCodes, isIgnored, isCodeIgnored, addIgnore, addIgnoreCode, removeIgnore, removeIgnoreCode } from "./ignore.js";
 import { loadConfig } from "./config.js";
@@ -32,6 +32,7 @@ import { applyStories, storyOf } from "./stories.js";
 import { createLock } from "./lock.js";
 import { parseArgs } from "./args.js";
 import { reportSchema } from "./schema.js";
+import { collectTelemetry, unavailableTelemetry } from "./telemetry.js";
 import { loadPluginEntries } from "./plugins.js";
 import { configFile } from "./config.js";
 import { planFixes, formatPlan } from "./fix.js";
@@ -384,7 +385,7 @@ export function starterConfig() {
  * the dashboard's /api/report) so the three payloads can never drift apart.
  * Site-specific extras (durationMs, durations) merge on top.
  */
-function jsonOptions(r, extra = {}) {
+export function jsonOptions(r, extra = {}) {
   return {
     generatedAt: r.generatedAt,
     // Numeric only when the internal verdict is authoritative; otherwise null.
@@ -417,6 +418,7 @@ function jsonOptions(r, extra = {}) {
     // The ▶ START HERE pick, as data — the dashboard renders this instead of
     // recomputing it, so banner and report can never disagree.
     nextAction: pickNextFinding(r.findings, r.categoryByCheck ?? null),
+    ...(r.telemetry && typeof r.telemetry === "object" ? { telemetry: r.telemetry } : {}),
     ...extra,
   };
 }
@@ -433,7 +435,7 @@ function jsonOptions(r, extra = {}) {
  * skips, ignore rules, dedupe — instead of a reimplementation that would drift.
  * `run`, `system` and `profile` default to the real probes.
  */
-export async function collectReport({ checkIds = [], excludeCheckIds = [], checks, ignorePatterns, ignoreCodes, thresholds, skipStaleIgnoreWarning = false, run: runFn = run, system: injectedSystem, profile: injectedProfile }) {
+export async function collectReport({ checkIds = [], excludeCheckIds = [], checks, ignorePatterns, ignoreCodes, thresholds, skipStaleIgnoreWarning = false, run: runFn = run, system: injectedSystem, profile: injectedProfile, includeTelemetry = false, telemetry: injectedTelemetry, telemetryOptions }) {
   const [system, profile] =
     injectedSystem && injectedProfile ? [injectedSystem, injectedProfile] : await Promise.all([systemInfo(), detectProfile()]);
   const cctx = { run: runFn, osRelease: system.osRelease, dist: detectDistro(system.osRelease), thresholds, profile };
@@ -616,6 +618,24 @@ export async function collectReport({ checkIds = [], excludeCheckIds = [], check
   const checksRun = selectedChecks.length;
   const checksSkipped = checkIds.length || excludeCheckIds.length ? 0 : catalog.length - applicable.length;
   const checksAtomicSkipped = skippedChecks.length;
+  // Structured telemetry is an optional, additive observation layer — it is
+  // collected after the checks, never contributes findings/outcomes/score, and
+  // its failure degrades to an explicit unavailable telemetry object. It is
+  // opt-in for callers of collectReport (the CLI enables it for user reports);
+  // check-only replays/tests keep the exact legacy probe seam by default.
+  let telemetry;
+  let telemetryIncluded = false;
+  if (injectedTelemetry !== undefined) {
+    telemetry = injectedTelemetry;
+    telemetryIncluded = true;
+  } else if (includeTelemetry) {
+    try {
+      telemetry = await collectTelemetry({ run: runFn, ...(telemetryOptions || {}) });
+    } catch (err) {
+      telemetry = unavailableTelemetry("COLLECTOR_ERROR");
+    }
+    telemetryIncluded = true;
+  }
   return {
     generatedAt: new Date().toISOString(),
     system: { ...system, kind: profile.kind },
@@ -647,6 +667,7 @@ export async function collectReport({ checkIds = [], excludeCheckIds = [], check
     verdict,
     // Deterministic catalog provenance: independent of evidence/score identity.
     catalogVersion,
+    ...(telemetryIncluded ? { telemetry } : {}),
   };
 }
 
@@ -665,6 +686,7 @@ async function runCompare(previous, checks, ignorePatterns, ignoreCodes, thresho
     ignoreCodes,
     thresholds,
     skipStaleIgnoreWarning: true,
+    telemetry: null,
   });
   const current = report.findings;
 
@@ -1181,6 +1203,9 @@ function printIgnoreLists(titles, codes) {
       ignoreCodes,
       thresholds,
       run: recorder ? recorder.run : run,
+      // Telemetry is a separate, additive observation layer; the CLI reports
+      // include it, while check-only replays can opt out.
+      includeTelemetry: true,
       // Web mode skips the stale-ignore warning: the dashboard re-runs checks
       // constantly and would otherwise spam the log.
       skipStaleIgnoreWarning: args.web || args.daemon,
@@ -1613,8 +1638,7 @@ function printIgnoreLists(titles, codes) {
       // payload (including nextAction/diff/checkErrors), and the hostname is
       // never shipped. scrubDeep walks the whole object, so a field added
       // later is covered without anyone remembering to scrub it.
-      const payload = scrubDeep(JSON.parse(renderJson(findings, system, jsonOptions(report, { durationMs }))));
-      if (payload.system) payload.system.hostname = "<hostname-redacted>";
+      const payload = scrubReportForShare(JSON.parse(renderJson(findings, system, jsonOptions(report, { durationMs }))));
       const jsonPayload = JSON.stringify(payload, null, 2);
       const dashboard = readFileSync(new URL("../src-gui/index.html", import.meta.url), "utf8");
       // Embed the payload as window.__DATA__ (the dashboard prefers it over

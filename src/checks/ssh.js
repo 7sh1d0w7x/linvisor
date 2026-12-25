@@ -354,7 +354,7 @@ export const ssh = defineCheck({
       return outcome("UNAVAILABLE", {
         findings: [skippedFinding(
           "SSH configuration could not be read",
-          "The SSH server config probe timed out, so the root-login and password-authentication posture is unknown.",
+          "The SSH server config probe timed out or produced truncated output, so the root-login and password-authentication posture is unknown.",
           "probed /etc/ssh/sshd_config",
           "Re-run when the host is responsive.",
         )],
@@ -390,8 +390,8 @@ export const ssh = defineCheck({
       return outcome("UNAVAILABLE", {
         findings: [skippedFinding(
           "SSH configuration could not be read",
-          "Reading /etc/ssh/sshd_config timed out, so the posture is unknown.",
-          "read /etc/ssh/sshd_config: timed out",
+          "Reading /etc/ssh/sshd_config timed out or produced truncated output, so the posture is unknown.",
+          "read /etc/ssh/sshd_config: timed out or truncated",
           "Re-run when the host is responsive.",
         )],
         reasons: ["REQUIRED_SOURCE_TIMEOUT"],
@@ -427,7 +427,7 @@ export const ssh = defineCheck({
     let dropinFailure = null;
     let dropinState = "";
     if (dropinProbeRes.timedOut || dropinProbeRes.truncated) {
-      dropinFailure = { reason: "REQUIRED_SOURCE_TIMEOUT", detail: "drop-in probe timed out" };
+      dropinFailure = { reason: "REQUIRED_SOURCE_TIMEOUT", detail: "drop-in probe timed out or output was truncated" };
     } else if (dropinProbeRes.missing || dropinProbeRes.code === 127) {
       dropinFailure = { reason: "MISSING_TOOL", detail: "drop-in probe tool missing" };
     } else if (dropinProbeRes.ok !== true) {
@@ -437,7 +437,7 @@ export const ssh = defineCheck({
       if (dropinState === "readable") {
         const dropRes = await ctx.run(SSH_EVIDENCE_COMMANDS.dropinsRead);
         if (dropRes.timedOut || dropRes.truncated) {
-          dropinFailure = { reason: "REQUIRED_SOURCE_TIMEOUT", detail: "drop-in read timed out" };
+          dropinFailure = { reason: "REQUIRED_SOURCE_TIMEOUT", detail: "drop-in read timed out or output was truncated" };
         } else if (dropRes.missing || dropRes.code === 127) {
           dropinFailure = { reason: "MISSING_TOOL", detail: "drop-in read tool missing" };
         } else if (dropRes.ok !== true) {

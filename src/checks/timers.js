@@ -2,6 +2,7 @@
 import { lines, plural, shq } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Scheduled tasks (systemd timers). The classic silent failure is a timer
@@ -15,25 +16,41 @@ export const timers = defineCheck({
   id: "timers",
   title: "Scheduled tasks (systemd timers)",
   category: "software",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:systemctl list-timers --all --no-pager --plain 2>/dev/null",
+    "cmd:systemctl is-enabled <unit> 2>/dev/null (candidate timers with no last/next elapse)",
+    "cmd:systemctl show <unit> -p ConditionResult --value 2>/dev/null (enabled candidates)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
     const res = await ctx.run("systemctl list-timers --all --no-pager --plain 2>/dev/null");
     if (res.missing || !res.ok) {
+      const isMissing = res.missing || res.code === 127;
       findings.push(finding({
         severity: "info",
         code: "timers/skipped",
         title: "Timer check skipped",
-        detail: "`systemctl` is not available (this is not a systemd system), so timers could not be checked.",
-        evidence: res.missing ? "systemctl: not found" : "systemctl: failed",
+        detail: isMissing
+          ? "`systemctl` is not available (this is not a systemd system), so timers could not be checked."
+          : "`systemctl list-timers` failed or could not be read, so timers could not be checked.",
+        evidence: isMissing ? "systemctl: not found" : "systemctl: failed",
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [probeFailureReason(res)],
+        findings,
+      });
     }
 
     const raw = lines(res.stdout);
-    if (raw.length < 2) return findings;
+    if (raw.length < 2) {
+      return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
+    }
 
     // Column start offsets come from the header line: systemd pads the header
     // and the rows to the same fixed widths, so slicing beats splitting on
@@ -41,7 +58,9 @@ export const timers = defineCheck({
     // single space and would shift every column after it).
     const offsets = [];
     for (const m of raw[0].matchAll(/\S+/g)) offsets.push(m.index);
-    if (offsets.length < 6) return findings; // unexpected layout — stay silent
+    if (offsets.length < 6) {
+      return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
+    }
     const col = (row, i) => (i + 1 < offsets.length ? row.slice(offsets[i], offsets[i + 1]) : row.slice(offsets[i])).trim();
 
     // Missing values print as "-" (or "n/a" on some systemd versions).
@@ -74,12 +93,16 @@ export const timers = defineCheck({
         severity: "medium",
         code: "timers/broken",
         title: `${plural(broken.length, "scheduled task")} enabled but never running`,
-        detail: `These timers are enabled but have never fired and are not scheduled to run: ${broken.map((u) => `\`${u}\``).join(", ")}. A timer in this state silently never runs — a common reason backups \"just stop\".`,
+        detail: `These timers are enabled but have no recorded fire and no upcoming trigger: ${broken.map((u) => `\`${u}\``).join(", ")}. They are inactive or unscheduled; until started or re-armed they will not run — a common reason backups "just stop".`,
         evidence: broken.join("\n"),
         fix: `Inspect one with \`systemctl status ${broken[0]}\` and \`journalctl -u ${broken[0]} -b\`, then re-arm it with \`sudo systemctl restart ${broken[0]}\` (use \`systemctl --user ...\` for user timers).`,
         confidence: "medium",
       }));
-    } else if (unknown > 0) {
+      return unknown > 0
+        ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings })
+        : checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    if (unknown > 0) {
       findings.push(finding({
         severity: "info",
         code: "timers/skipped",
@@ -89,17 +112,17 @@ export const timers = defineCheck({
         fix: "Run `systemctl list-timers --all` and `systemctl is-enabled <unit>` manually for the listed timers.",
         confidence: "medium",
       }));
-    } else {
-      findings.push(finding({
-        severity: "info",
-        code: "timers/ok",
-        title: "Scheduled tasks look healthy",
-        detail: "All enabled timers are scheduled to run.",
-        evidence: `${plural(raw.length - 2, "timer")} listed`,
-        fix: null,
-        confidence: "high",
-      }));
+      return checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings });
     }
-    return findings;
+    findings.push(finding({
+      severity: "info",
+      code: "timers/ok",
+      title: "Scheduled tasks look healthy",
+      detail: "No enabled timer was found with a missing schedule (timers skipped by unmet conditions were excluded).",
+      evidence: `${plural(raw.length - 2, "timer")} listed`,
+      fix: null,
+      confidence: "high",
+    }));
+    return checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

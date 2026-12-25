@@ -4,14 +4,23 @@ import { pkgInstall } from "../distro.js";
 
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { detectContainer } from "./shared.js";
+import { detectContainer, checkOutcome, probeFailureReason } from "./shared.js";
 
 export const memory = defineCheck({
   id: "memory",
   title: "Memory pressure",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:free -b",
+    "file:/proc/meminfo (MemAvailable fallback when free lacks the available field)",
+    "cmd:systemd-detect-virt --container + /.dockerenv,/run/.containerenv container markers",
+  ],
+  optionalSources: [
+    "cmd:swapon --show --bytes (swap usage context; unavailable is noted only through the finding evidence)",
+  ],
   async run(ctx) {
-    const findings = [];
     const t = ctx.thresholds;
 
     // `/proc/meminfo` is not namespaced: inside a container `free` reports the
@@ -19,39 +28,83 @@ export const memory = defineCheck({
     // the same lie `load` used to tell, so the check stays quiet there.
     const { inContainer, virtType } = await detectContainer(ctx);
     if (inContainer) {
-      findings.push(finding({
-        severity: "info",
-        code: "memory/skipped",
-        title: "Memory check skipped (container)",
-        detail: "`/proc/meminfo` is not namespaced: inside a container `free` reports the HOST's memory, not this container's. The container's real limit is its cgroup, which this check does not model, so it stays quiet. Run it on the host for a real number.",
-        evidence: `container detected: ${virtType && virtType !== "none" ? virtType : "container marker"}`,
-        fix: null,
-        confidence: "high",
-      }));
-      return findings;
+      return checkOutcome("SKIPPED", {
+        reasons: ["POLICY_SKIP"],
+        findings: [finding({
+          severity: "info",
+          code: "memory/skipped",
+          title: "Memory check skipped (container)",
+          detail: "`/proc/meminfo` is not namespaced: inside a container `free` reports the HOST's memory, not this container's. The container's real limit is its cgroup, which this check does not model, so it stays quiet. Run it on the host for a real number.",
+          evidence: `container detected: ${virtType && virtType !== "none" ? virtType : "container marker"}`,
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
+
+    const skippedFinding = (title, detail, evidence, fix = null, confidence = "high") => finding({
+      severity: "info",
+      code: "memory/skipped",
+      title,
+      detail,
+      evidence,
+      fix,
+      confidence,
+    });
 
     const mem = await ctx.run("free -b");
     if (mem.missing) {
-      findings.push(finding({
-        severity: "info",
-        code: "memory/skipped",
-        title: "Memory check skipped",
-        detail: "`free` is not available on this system, so memory pressure could not be checked.",
-        evidence: "free: not found",
-        fix: `Install procps (${pkgInstall(ctx.dist, { fedora: "procps-ng", arch: "procps-ng", "*": "procps" })}) and re-run.`,
-        confidence: "high",
-      }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["MISSING_TOOL"],
+        findings: [skippedFinding(
+          "Memory check skipped",
+          "`free` is not available on this system, so memory pressure could not be checked.",
+          "free: not found",
+          `Install procps (${pkgInstall(ctx.dist, { fedora: "procps-ng", arch: "procps-ng", "*": "procps" })}) and re-run.`,
+        )],
+      });
     }
-    if (!mem.ok) return findings;
+    if (!mem.ok) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [probeFailureReason(mem)],
+        findings: [skippedFinding(
+          "Memory check skipped",
+          "`free -b` failed, so memory pressure could not be read. No clean result is claimed.",
+          `free -b failed: ${probeFailureReason(mem)}`,
+          null,
+          "medium",
+        )],
+      });
+    }
 
     const memLine = lines(mem.stdout).find((l) => l.startsWith("Mem:"));
-    if (!memLine) return findings;
     const header = lines(mem.stdout)[0] || "";
+    if (!memLine) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [skippedFinding(
+          "Memory check skipped (unreadable output)",
+          "`free -b` did not return a readable memory line, so memory pressure could not be computed. No clean result is claimed.",
+          "free -b: no Mem: line",
+          null,
+          "medium",
+        )],
+      });
+    }
     const parts = memLine.split(/\s+/);
     const total = num(parts[1]);
-    if (total === 0) return findings;
+    if (total === 0) {
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [skippedFinding(
+          "Memory check skipped (unreadable output)",
+          "`free -b` reported no usable total memory, so memory pressure could not be computed. No clean result is claimed.",
+          "free -b: total memory is zero or unreadable",
+          null,
+          "medium",
+        )],
+      });
+    }
     // `available` exists in procps-ng's free (the header says so). BusyBox and
     // older free lack it, so field 6 would be `cached` — fall back to the
     // kernel's MemAvailable instead of computing a ratio from the wrong field.
@@ -62,16 +115,16 @@ export const memory = defineCheck({
       if (ma.ok && kb > 0) available = kb * 1024;
     }
     if (available === null) {
-      findings.push(finding({
-        severity: "info",
-        code: "memory/skipped",
-        title: "Memory check skipped (no availability figure)",
-        detail: "Neither `free` nor /proc/meminfo reported available memory on this system, so memory pressure could not be computed.",
-        evidence: "no available/MemAvailable field",
-        fix: null,
-        confidence: "medium",
-      }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [skippedFinding(
+          "Memory check skipped (no availability figure)",
+          "Neither `free` nor /proc/meminfo reported available memory on this system, so memory pressure could not be computed.",
+          "no available/MemAvailable field",
+          null,
+          "medium",
+        )],
+      });
     }
     const used = total - available;
 
@@ -102,12 +155,13 @@ export const memory = defineCheck({
         ? ` and ${fmtBytes(swapUsed)} is held in compressed zram swap`
         : ` and ${fmtBytes(swapUsed)} is being pushed to swap`
       : "";
+    const findings = [];
     if (severity) {
       findings.push(finding({
         severity,
         code: "memory/low",
         title: "System is low on usable memory",
-        detail: `Your system has ${fmtBytes(total)} of RAM, but only ${fmtBytes(available)} is usable right now (${fmtBytes(used)} in use${swapped}). Low memory is the most common cause of a sluggish Linux desktop.`,
+        detail: `Your system has ${fmtBytes(total)} of RAM, but only ${fmtBytes(available)} is usable right now (${fmtBytes(used)} in use${swapped}). Low memory is a common cause of a sluggish Linux desktop.`,
         evidence: lines(mem.stdout).slice(0, 2).join("\n"),
         fix: "Close apps you are not using (especially browsers with many tabs), then re-run this check. If it stays low, consider adding RAM or enabling zram.",
         confidence: "high",
@@ -125,6 +179,9 @@ export const memory = defineCheck({
         confidence: "high",
       }));
     }
-    return findings;
+    if (findings.length > 0) {
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    return checkOutcome("PASS", { requiredComplete: true });
   },
 });

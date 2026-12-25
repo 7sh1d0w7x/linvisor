@@ -24,12 +24,14 @@ const AMD_CMD =
 
 // ----------------------------------------------------------- gpu-usage -----------------------------------------------------------
 
+const findingsOf = (r) => Array.isArray(r) ? r : (r && Array.isArray(r.findings) ? r.findings : []);
+
 test("gpu-usage: a nearly-full NVIDIA VRAM is medium", async () => {
   const ctx = stubCtx({
     "command -v nvidia-smi 2>/dev/null": "/usr/bin/nvidia-smi\n",
     "nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null": "24000, 24564\n",
   });
-  const findings = await gpuUsage.run(ctx);
+  const findings = findingsOf(await gpuUsage.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.equal(findings[0].code, "gpu-usage/vram-full");
@@ -40,7 +42,7 @@ test("gpu-usage: a moderately-loaded NVIDIA VRAM is informational", async () => 
     "command -v nvidia-smi 2>/dev/null": "/usr/bin/nvidia-smi\n",
     "nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null": "14000, 24564\n",
   });
-  const findings = await gpuUsage.run(ctx);
+  const findings = findingsOf(await gpuUsage.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.equal(findings[0].code, "gpu-usage/active");
@@ -51,7 +53,7 @@ test("gpu-usage: an idle NVIDIA VRAM stays silent", async () => {
     "command -v nvidia-smi 2>/dev/null": "/usr/bin/nvidia-smi\n",
     "nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null": "500, 24564\n",
   });
-  const findings = await gpuUsage.run(ctx);
+  const findings = findingsOf(await gpuUsage.run(ctx));
   assert.equal(findings.length, 0);
 });
 
@@ -60,7 +62,7 @@ test("gpu-usage: AMD VRAM read from sysfs (no tool) reports correctly", async ()
     "command -v nvidia-smi 2>/dev/null": "",
     [AMD_CMD]: "amd 8000000000 8589934592\n", // ~93% → medium
   });
-  const findings = await gpuUsage.run(ctx);
+  const findings = findingsOf(await gpuUsage.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].evidence, /AMD GPU0/);
@@ -71,7 +73,7 @@ test("gpu-usage: no detectable GPU stays silent", async () => {
     "command -v nvidia-smi 2>/dev/null": "",
     [AMD_CMD]: "",
   });
-  const findings = await gpuUsage.run(ctx);
+  const findings = findingsOf(await gpuUsage.run(ctx));
   assert.equal(findings.length, 0);
 });
 

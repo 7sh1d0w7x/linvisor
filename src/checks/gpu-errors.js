@@ -16,7 +16,7 @@
 import { journalLines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { kernelLogReadable } from "./shared.js";
+import { kernelLogReadable, checkOutcome } from "./shared.js";
 
 const PATTERN = "'NVRM: Xid|amdgpu.*ring .*timeout|amdgpu.*GPU reset|GPU reset failed|VM_L2_PROTECTION_FAULT|GPU HANG|i915.*(GPU HANG|resetting)'";
 const FROM_JOURNAL = `journalctl -k --since "-7 days" --no-pager -o short 2>/dev/null | grep -iE ${PATTERN} | tail -n 60`;
@@ -63,18 +63,29 @@ export const gpuErrors = defineCheck({
   id: "gpu-errors",
   title: "GPU errors in the log",
   category: "graphics",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:journalctl -k --since \"-7 days\" --no-pager -o short 2>/dev/null | grep -iE <GPU patterns> | tail -n 60",
+    "cmd:dmesg 2>/dev/null | grep -iE <GPU patterns> | tail -n 60",
+    "cmd:journalctl -k -n0 >/dev/null 2>&1 || dmesg >/dev/null 2>&1 (kernel log readability)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const logReadable = await kernelLogReadable(ctx);
     if (!logReadable) {
-      return [finding({
-        severity: "info",
-        code: "gpu-errors/skipped",
-        title: "GPU error check skipped",
-        detail: "Neither `journalctl` nor `dmesg` is available, so the kernel log could not be read for GPU errors.",
-        evidence: "journalctl: not found · dmesg: not found",
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("UNAVAILABLE", {
+        reasons: ["SOURCE_UNREADABLE"],
+        findings: [finding({
+          severity: "info",
+          code: "gpu-errors/skipped",
+          title: "GPU error check skipped",
+          detail: "Neither `journalctl` nor `dmesg` is readable (missing, restricted or timed out), so the kernel log could not be read for GPU errors.",
+          evidence: "journalctl / dmesg: not readable",
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     const [kmsg, dmsg] = await Promise.all([ctx.run(FROM_JOURNAL), ctx.run(FROM_DMESG)]);
@@ -109,15 +120,18 @@ export const gpuErrors = defineCheck({
     }
 
     if (groups.size === 0) {
-      return [finding({
-        severity: "info",
-        code: "gpu-errors/ok",
-        title: "No GPU errors in the recent log",
-        detail: "The kernel log has no NVIDIA Xid, AMDGPU ring timeout or reset, Intel GPU hang, or GPU memory fault in the last seven days.",
-        evidence: "journalctl -k + dmesg: no GPU error signature",
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity: "info",
+          code: "gpu-errors/ok",
+          title: "No GPU errors in the recent log",
+          detail: "No NVIDIA Xid, AMDGPU ring timeout or reset, Intel GPU hang, or GPU memory fault was found in the kernel log (journal for 7 days, plus dmesg).",
+          evidence: "journalctl -k + dmesg: no GPU error signature",
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     const findings = [];
@@ -130,7 +144,7 @@ export const gpuErrors = defineCheck({
         findings.push(finding({
           severity: high ? "high" : "medium",
           code: "gpu-errors/xid",
-          title: `NVIDIA Xid ${codes.join(", ")} (${n} event${n === 1 ? "" : "s"} in 7 days)`,
+          title: `NVIDIA Xid ${codes.join(", ")} (${n} event${n === 1 ? "" : "s"} in recent logs)`,
           detail: high
             ? "The NVIDIA driver logged an Xid that means the GPU stopped responding or its memory reported an uncorrectable error. This is not a rendering glitch: the card usually needs a reboot, and repeated occurrences point at power, seating, or the card itself."
             : "The NVIDIA driver logged Xid errors. Most codes are driver or application faults that the driver recovers from; a few mean the card is in trouble. The code number is what identifies which.",
@@ -146,7 +160,7 @@ export const gpuErrors = defineCheck({
       if (!meta) continue;
       const base = {
         severity: "medium",
-        title: `${meta.title} (${n} event${n === 1 ? "" : "s"} in 7 days)`,
+        title: `${meta.title} (${n} event${n === 1 ? "" : "s"} in recent logs)`,
         detail: meta.detail,
         evidence: sample,
         fix: meta.fix,
@@ -177,6 +191,6 @@ export const gpuErrors = defineCheck({
       }
     }
 
-    return findings;
+    return checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

@@ -94,7 +94,8 @@ const EDC_RE = /\bEDAC\b[^\n]*\b(?:CE|UE)\b|\bEDAC\b[^\n]*\berror\b|corrected er
  */
 export function classifyHardwareLine(line) {
   if (BENIGN_HW_RE.test(line)) return null;
-  if (MCE_RE.test(line)) return "mce";
+  const corrected = /\bcorrected\b/i.test(line) && !/\buncorrected\b/i.test(line);
+  if (MCE_RE.test(line)) return corrected ? "ecc" : "mce";
   if (EDC_RE.test(line)) return "ecc";
   return null;
 }
@@ -116,20 +117,64 @@ export async function detectContainer(ctx) {
 }
 
 /**
- * Whether at least one kernel log source can actually be read. `command -v`
- * only proves the binary is installed: a non-root user can have journalctl
- * present but not be allowed to read the journal, and `dmesg` is commonly
- * blocked by kernel.dmesg_restrict=1. Both probes are read-only and redirect
- * their output, so a huge dmesg buffer is not captured just to test access.
- * Cached per run: a check should not probe the same two sources twice.
+ * Which kernel log source can actually be read: "journal" when
+ * `journalctl -k` works, otherwise "dmesg" when the kernel ring buffer is
+ * readable, otherwise null. `command -v` only proves the binary is installed:
+ * a non-root user can have journalctl present but not be allowed to read the
+ * journal, and `dmesg` is commonly blocked by kernel.dmesg_restrict=1. Both
+ * probes are read-only and redirect their output, so a huge dmesg buffer is
+ * not captured just to test access. Cached per run: a check should not probe
+ * the same two sources twice.
+ *
+ * Callers that read log content must use the returned source (journalctl or
+ * dmesg), not assume journalctl works just because dmesg does.
  */
-export async function kernelLogReadable(ctx) {
-  if (ctx && "__kernelLogReadable" in ctx) return ctx.__kernelLogReadable;
+export async function kernelLogSource(ctx) {
+  if (ctx && "__kernelLogSource" in ctx) return ctx.__kernelLogSource;
+  if (ctx && "__kernelLogReadable" in ctx && ctx.__kernelLogReadable === false) return null;
   const [journal, dmesg] = await Promise.all([
     ctx.run("journalctl -k -n0 >/dev/null 2>&1"),
     ctx.run("dmesg >/dev/null 2>&1"),
   ]);
-  const readable = journal.ok || dmesg.ok;
-  if (ctx) ctx.__kernelLogReadable = readable;
-  return readable;
+  const source = journal.ok ? "journal" : dmesg.ok ? "dmesg" : null;
+  if (ctx) {
+    ctx.__kernelLogSource = source;
+    ctx.__kernelLogReadable = source !== null;
+  }
+  return source;
+}
+
+/**
+ * Whether at least one kernel log source can actually be read. Kept for
+ * checks that only need to know whether log evidence exists; content readers
+ * use kernelLogSource() so a dmesg-only host does not run journalctl probes.
+ */
+export async function kernelLogReadable(ctx) {
+  if (ctx && "__kernelLogReadable" in ctx) return ctx.__kernelLogReadable;
+  if (ctx && "__kernelLogSource" in ctx) return ctx.__kernelLogSource !== null;
+  return (await kernelLogSource(ctx)) !== null;
+}
+
+const PERMISSION_FAILURE_RE = /permission denied|operation not permitted|not permitted|you need to be root|must be root|need to be root|not authorized|authorization failed|polkit|eacces|eperm/i;
+
+/** Explicit evidence-contract outcome envelope. */
+export function checkOutcome(state, { findings = [], reasons = [], requiredComplete = false } = {}) {
+  return { state, findings, reasons: reasons.map((code) => ({ code })), evidence: { requiredComplete } };
+}
+
+/** Map a failed command result to an existing outcome reason code. */
+export function probeFailureReason(result) {
+  if (result?.timedOut || result?.truncated) return "REQUIRED_SOURCE_TIMEOUT";
+  if (result?.missing || result?.code === 127) return "MISSING_TOOL";
+  if (result?.code === 126 || PERMISSION_FAILURE_RE.test(`${result?.stderr || ""}\n${result?.stdout || ""}`)) return "PERMISSION_DENIED";
+  return "SOURCE_UNREADABLE";
+}
+
+/** Pick the first blocking reason in the canonical precedence order. */
+export function chooseFailureReason(results) {
+  const reasons = results.map(probeFailureReason);
+  for (const reason of ["REQUIRED_SOURCE_TIMEOUT", "PERMISSION_DENIED", "MISSING_TOOL", "SOURCE_UNREADABLE"]) {
+    if (reasons.includes(reason)) return reason;
+  }
+  return "SOURCE_UNREADABLE";
 }

@@ -39,8 +39,32 @@ test("detectProfile: server when confirmed headless (loginctl present, no sessio
   const p = await detectProfile(execStub({
     "ls /sys/class/power_supply/ 2>/dev/null": "AC\n",
     [SESSION]: "",
+    "loginctl list-sessions --no-legend 2>/dev/null": "",
   }));
   assert.equal(p.kind, "server");
+});
+
+test("detectProfile: pipeline-empty output with missing loginctl is desktop, not server", async () => {
+  // Real shells return exit 0 from SESSION_PROBE when loginctl is absent because
+  // the pipeline's final cut succeeds. The confirmation probe must catch this.
+  const p = await detectProfile(async (cmd) => {
+    if (cmd === "ls /sys/class/power_supply/ 2>/dev/null") return { ok: true, code: 0, stdout: "AC\n", stderr: "" };
+    if (cmd === SESSION) return { ok: true, code: 0, stdout: "", stderr: "" };
+    if (cmd === "loginctl list-sessions --no-legend 2>/dev/null") return { ok: false, code: 127, stdout: "", stderr: "", missing: true };
+    return { ok: false, code: 1, stdout: "", stderr: "" };
+  });
+  assert.equal(p.kind, "desktop");
+  assert.equal(p.hasSession, false);
+});
+
+test("detectProfile: present but failing loginctl is not confirmed headless", async () => {
+  const p = await detectProfile(async (cmd) => {
+    if (cmd === "ls /sys/class/power_supply/ 2>/dev/null") return { ok: true, code: 0, stdout: "AC\n", stderr: "" };
+    if (cmd === SESSION) return { ok: true, code: 0, stdout: "", stderr: "" };
+    if (cmd === "loginctl list-sessions --no-legend 2>/dev/null") return { ok: false, code: 1, stdout: "", stderr: "Failed to connect to bus" };
+    return { ok: false, code: 1, stdout: "", stderr: "" };
+  });
+  assert.equal(p.kind, "desktop");
 });
 
 test("detectProfile: no loginctl defaults to desktop, not server", async () => {
@@ -64,15 +88,11 @@ test("detectProfile: wireless-device batteries do not count as laptop", async ()
 // pipeline against fixtures with shifted columns.
 test("SESSION_PROBE: finds the seat-backed session regardless of column position", () => {
   const fixture = ["1 1000 u - 1766 manager - no -", "3 1000 u seat0 2416 user tty2 no -"];
-  const cmd = SESSION_PROBE.replace(
-    "loginctl list-sessions --no-legend 2>/dev/null",
-    `printf '%s\\n' ${fixture.map((l) => `'${l}'`).join(" ")}`
-  );
+  const withProbe = (printfCmd) => SESSION_PROBE
+    .replace("loginctl list-sessions --no-legend 2>/dev/null", printfCmd);
+  const cmd = withProbe(`printf '%s\\n' ${fixture.map((l) => `'${l}'`).join(" ")}`);
   assert.equal(execFileSync("sh", ["-c", cmd]).toString().trim(), "3");
 
-  const headless = SESSION_PROBE.replace(
-    "loginctl list-sessions --no-legend 2>/dev/null",
-    "printf '%s\\n' '1 1000 u - 1766 manager - no -'"
-  );
+  const headless = withProbe("printf '%s\\n' '1 1000 u - 1766 manager - no -'");
   assert.equal(execFileSync("sh", ["-c", headless]).toString().trim(), "");
 });

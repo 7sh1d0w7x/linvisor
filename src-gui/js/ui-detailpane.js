@@ -18,6 +18,7 @@ function findingByCode(code) {
 function paneFindingHtml(f) {
   const sev = f.severity || "info";
   const badges =
+    provenanceBadge(f) +
     (f.code ? '<button class="codepill" data-copy="' + esc(f.code) + '" title="Copy ' + esc(f.code) + '">' + esc(f.code) + "</button>" : "") +
     (f.isNew ? '<span class="newbadge">NEW</span>' : "");
   const dur = durFor(f.check);
@@ -31,18 +32,9 @@ function paneFindingHtml(f) {
     }
   }
   if (f.evidence) {
-    const evId = "evp-" + (f.code || f.check || "x").replace(/[^a-z0-9-]/gi, "");
-    html += '<details class="ev" open><summary>Evidence</summary>' +
-      '<div class="evidence" id="' + evId + '">' + esc(f.evidence) + "</div>" +
-      '<div class="dp-evrow"><button class="ev-copy" data-evcopy="' + evId + '">Copy evidence</button>' +
-      (dur != null ? '<span class="durpill" style="display:inline-flex;margin-left:auto" title="Check time">' + esc(String(dur)) + "ms</span>" : "") +
-      "</div></details>";
+    html += evidenceDisclosureHtml(f, { idPrefix: "evp", dur, open: true });
   }
-  html += '<div class="fix"><div class="fix-label">Recommended next step</div>' +
-    '<div class="fixtext">' + cmdCode(f.fix || "No automated fix — review details above.") + "</div>" +
-    '<button data-copy="' + esc(f.fix || f.detail || f.title) + '">Copy fix</button>' +
-    '<button data-ignore="' + esc(f.title) + '" title="Hide this finding in future runs">Dismiss</button>' +
-    '<a class="reportbtn" href="' + wrongUrl(f) + '" target="_blank" rel="noopener">Report</a></div>';
+  html += remediationHtml(f, { ignore: true, report: true });
   html += "</div>";
   return html;
 }

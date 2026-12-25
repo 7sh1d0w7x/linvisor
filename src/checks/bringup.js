@@ -2,7 +2,7 @@
 import { journalLines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { kernelLogReadable } from "./shared.js";
+import { kernelLogSource, checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Bring-up: the reasons a device is simply *not there* after boot. `hardware`
@@ -50,22 +50,40 @@ export const bringup = defineCheck({
   title: "Hardware bring-up (firmware, drivers, USB)",
   category: "hardware",
   appliesTo: ["desktop", "laptop"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:journalctl -k -n0 >/dev/null 2>&1 || dmesg >/dev/null 2>&1 (kernel log readability)",
+    "cmd:journalctl -k -b --no-pager -o short 2>/dev/null | grep -iE <firmware/usb bring-up patterns>",
+    "cmd:dmesg 2>/dev/null | grep -iE <firmware/usb bring-up patterns> (fallback when journalctl is unreadable)",
+    "cmd:lspci -nnk 2>/dev/null",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
     // Same two-question split as `hardware`: whether the log can be read is
     // separate from what is in it, because the grep exits 1 when nothing
     // matches and that status means "found something", not "could read".
-    const logReadable = await kernelLogReadable(ctx);
+    // Content must come from the source that passed the probe, never from a
+    // failing journalctl just because dmesg is readable.
+    const logSource = await kernelLogSource(ctx);
+    const patterns = '"failed to load firmware|firmware load for|direct firmware load|unable to enumerate usb|device descriptor read|device not accepting address|maybe the usb cable is bad|cannot enable port"';
+    const contentCmd = logSource === "journal"
+      ? `journalctl -k -b --no-pager -o short 2>/dev/null | grep -iE ${patterns}`
+      : logSource === "dmesg"
+        ? `dmesg 2>/dev/null | grep -iE ${patterns}`
+        : null;
 
     const [ker, lspci] = await Promise.all([
-      ctx.run(
-        'journalctl -k -b --no-pager -o short 2>/dev/null | grep -iE "failed to load firmware|firmware load for|direct firmware load|unable to enumerate usb|device descriptor read|device not accepting address|maybe the usb cable is bad|cannot enable port"'
-      ),
+      contentCmd ? ctx.run(contentCmd) : Promise.resolve({ ok: false, code: 1, stdout: "", stderr: "" }),
       ctx.run("lspci -nnk 2>/dev/null"),
     ]);
 
-    const logLines = journalLines(ker.stdout, { tail: 40 });
+    const logTimedOut = ker.timedOut || ker.truncated || ker.missing || (!ker.ok && ker.code !== 1);
+    const logReadable = logSource !== null && !logTimedOut;
+    const logLines = logReadable ? journalLines(ker.stdout, { tail: 40 }) : [];
+    const lspciReadable = lspci.ok;
     const fwLines = logLines.filter((l) => FIRMWARE_RE.test(l)).slice(-5);
     const usbLines = logLines.filter((l) => USB_RE.test(l)).slice(-5);
 
@@ -76,7 +94,7 @@ export const bringup = defineCheck({
           severity: "medium",
           code: "bringup/firmware",
           title: "A device could not load its firmware",
-          detail: `The kernel could not load firmware for ${names.length ? names.join(", ") : "a device"}. The device is present on the bus but cannot work without its firmware blob, so it looks missing rather than broken.`,
+          detail: `The kernel could not load firmware file${names.length === 1 ? "" : "s"} ${names.length ? names.map((n) => `\`${n}\``).join(", ") : "(unknown name)"}. The device is present on the bus but cannot work without its firmware blob, so it looks missing rather than broken.`,
           evidence: fwLines.join("\n"),
           fix:
             ctx.dist.family === "debian"
@@ -102,7 +120,6 @@ export const bringup = defineCheck({
       );
     }
 
-    const lspciReadable = lspci.ok;
     const unbound = lspciReadable ? unboundCriticalDevices(lspci.stdout) : [];
     if (unbound.length > 0) {
       findings.push(
@@ -118,8 +135,9 @@ export const bringup = defineCheck({
       );
     }
 
+    const complete = logReadable && lspciReadable;
     if (findings.length === 0) {
-      if (logReadable && lspciReadable) {
+      if (complete) {
         findings.push(
           finding({
             severity: "info",
@@ -145,7 +163,7 @@ export const bringup = defineCheck({
                 lspciReadable ? null : "`lspci -nnk` failed (driver binding was not checked).",
               ].filter(Boolean).join(" "),
             evidence: [
-              logReadable ? null : "journalctl -k and dmesg: not readable",
+              logReadable ? null : "journalctl -k and dmesg: not readable or timed out",
               lspciReadable ? null : "lspci -nnk: failed",
             ].filter(Boolean).join(" · "),
             fix: null,
@@ -155,6 +173,11 @@ export const bringup = defineCheck({
       }
     }
 
-    return findings;
+    const incompleteReason = logSource !== null && logTimedOut
+      ? probeFailureReason(ker)
+      : "PARTIAL_EVIDENCE";
+    return complete
+      ? checkOutcome("FINDINGS", { findings, requiredComplete: true })
+      : checkOutcome("PARTIAL", { reasons: [incompleteReason], findings });
   },
 });

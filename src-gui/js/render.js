@@ -5,11 +5,14 @@ function render(data) {
   lastReportData = data;
   lastData = data;
   const { findings = [] } = data;
-  const authoritative = data.scoreStatus === "AUTHORITATIVE" || (data.scoreStatus == null && typeof data.score === "number");
+  const authoritative = authoritativeScore(data);
+  const assessmentLabel = String(data.assessment && data.assessment.status ? data.assessment.status : "unavailable").toLowerCase();
 
   const counts = renderStatus(data);
   renderFilters(counts);
   renderSidebar(data, counts);
+  renderAssessmentBanner(data);
+  renderOverviewDashboard(data);
 
   // "35 checks · 2 skipped" chip — same vocabulary as the CLI's Checks line.
   const chip = $("#checkschip");
@@ -42,7 +45,7 @@ function render(data) {
         : "No issues found on this machine.") + "</div></div></div>";
   } else if (!authoritative) {
     $("#report").innerHTML =
-      '<div class="empty">Assessment ' + esc(String(data.assessment?.status || "incomplete").toLowerCase()) +
+      '<div class="empty">Assessment ' + esc(assessmentLabel) +
       " \u2014 score " + esc(String(data.scoreStatus || "unavailable").toLowerCase()) + ".</div>";
   } else {
     $("#report").innerHTML = '<div class="empty">Nothing to show.</div>';
@@ -59,11 +62,14 @@ function render(data) {
   refreshSchedule();
   renderSystemView(data);
   updateChecksBadge(data);
+  renderReportsView();
   renderSecurityPosture(data);
   renderNextStep(data);
   renderCheckErrors(data);
   renderFixed(data);
   renderDiff(data);
+  renderModuleViews(data);
+  renderDiagnosticsData(data);
   maybeNotify(data);
   renderTrend();
   renderSkipped();

@@ -9,98 +9,168 @@ The same report, visualized. For downloads and the CLI, see the
 linvisor --web
 ```
 
-Opens a dashboard in your browser at `127.0.0.1:43901` (a stable, predictable
+Opens the dashboard in your browser at `127.0.0.1:43901` (a stable, predictable
 URL — a second instance falls back to a free port instead of crashing). The
-layout is organized into four clear zones: **identity** (logo + system info +
-actions: notifications, theme, **Export** menu, help, **Re-run checks**),
-**status** (health gauge with score/delta, a plain-language message,
-NEW/FIXED chips, and a checks chip that opens the all-checks matrix),
-**control** (group-by Severity/Category, severity pills with live counts,
-search, Auto-refresh, Expand all, Density, Checks, Clear, and thresholds),
-and **content** (full-width START HERE, then a shared **notices** row — the
-daily-check strip and the security posture as compact one-liners side by
-side — then High → Medium → Informational, Fixed, Skipped, Failed checks,
-Changes, and history). The spine stays hero → START HERE → findings; when
-only one notice is visible it spans the full width instead of leaving a
-half-empty column.
-The report area is organized into five **views** — **Overview** (today's
-report, the default), **History** (score trend, severity charts, and a
-newest-first ledger of past runs with per-run deltas), **Checks** (the
-all-checks matrix inline, with deep-links back to the findings),
-**System** (a full machine wiki — Operating system, Hardware, and Session
-sections plus this report's summary), and **Schedule**
-(timer status and cadence, notification state, and copy-paste setup,
-alert, and heartbeat commands). Tabs carry live count badges (runs,
-open problems). Switch from the sidebar navigation (icon + live count badges, Cockpit-style)
-on wide screens, the scrollable tab bar below it on narrow ones, keys
-`1`–`5`, or the arrow keys while a tab is focused; the choice is remembered.
-Secondary panels share a two-column card grid next to START HERE instead of
-stacking full-width. Overview
-never moves: filters, search, keyboard navigation, and auto-refresh behave
-exactly as before, and the background refresh keeps pausing while you read —
-an open card in a hidden view never freezes updates.
+frontend is a single self-contained `src-gui/index.html` built from
+`src-gui/` via `npm run build:gui`; `--web`, the desktop app and `--html`
+exports all consume the same file. No frameworks; Inter and JetBrains Mono are
+bundled as subsetted WOFF (SIL OFL 1.1) so the interface is identical across
+machines and offline.
 
-**IA rule: five views, no more.** Research (NN/g, Hick's law) puts the
-sweet spot for top-level navigation at 5–7 items, and each of ours answers
-a distinct user question — broken now (Overview), over time (History),
-what was checked (Checks), which machine (System), watched tomorrow
-(Schedule). New features land *inside* existing views (alert examples live
-in Schedule, thresholds in its panel), never as new top-level views; past
-7, regroup instead of adding.
-The **daily-check strip** answers whether the machine will check itself
-tomorrow: it reads the user timer state from `GET /api/schedule` (read-only —
-installing stays a CLI decision) and shows **on** (runs after boot, then
-daily, notifies only on new findings), **off** (with a one-click copy of
-`linvisor --install-timer`), or **needs attention** (units exist but the
-timer isn't active), plus the browser-alerts state. It stays hidden for
-static `--html` exports.
-**High** findings are open by default; **Medium**, **Informational**,
-**Fixed**, and **Skipped** collapse, so a full report fits on one screen
-without scrolling. Click any finding to expand what happened and why it
-matters, an **Evidence** expander with a copy button and the check's run
-time, plus the recommended next step with **Copy fix**, **Dismiss**, and
-**Report** actions. Every card header carries a quiet `code` pill — click it
-to copy the stable code, or type `code:<prefix>` in search to filter by it.
-Hit **Re-run checks** for a fresh report. The dashboard **auto-refreshes**
-every 5s — it pauses while you are reading (searching, filtering, or with a
-finding expanded) so your place is never reset, and the Auto button shows
-its paused state. **Re-run records the run in history** (the trend and the
-new/fixed diff move); the background auto-refresh deliberately does **not**,
-so polling can never churn your history. Density defaults to compact (more
-findings per viewport) and is remembered, like the theme. Pure HTML/CSS/JS —
-no frameworks; the page served by `--web`, the desktop app, and `--html`
-exports are all built from `src-gui/` via `npm run build:gui`.
+The shell has three zones:
 
-The **history** view draws your health-score sparkline (with date tooltips
-and a dashed 50-point "needs attention" line) plus a stacked bar chart of
-high/medium/info findings across recent runs, so you can see at a glance
-whether problems are trending up or down. With fewer than two recorded runs
-it explains what will appear there instead of vanishing. The **Skipped**
-section lists checks that do not apply to this machine profile plus checks
-skipped on immutable/atomic systems (e.g. `reboot`).
+- **Headerbar** — brand lockup (`LinVisor` + the descriptor *System health,
+  explained*), a one-line system summary (distro · kernel · cores · uptime ·
+  version), and actions: desktop notifications, theme cycle, **Export** menu
+  (Copy as Markdown, Save as Markdown file, Copy raw JSON, Save as PDF), help,
+  and one primary **Re-run checks** button.
+- **Rail** (desktop, ≥1100px) — the persistent **Health** block (score or
+  `withheld`, vital-sign pulse trace, headline, counts, checks chip) and the
+  **Views** navigation. On narrow screens the rail collapses to a scrollable
+  tab strip above the view; the Health block stays at the top of the flow.
+  The status bar mirrors the active view, freshness, the read-only promise and
+  the keyboard map.
+- **Workspaces** — the 11 views below. Each rendered surface derives from the
+  report payload's own fields: assessment status, check outcomes, findings,
+  evidence and provenance. Nothing is invented; missing data is shown as *Not
+  reported* or an explicit `UNKNOWN`/`UNAVAILABLE`/`PARTIAL` state.
 
-**Themes:** the dashboard follows your system theme and remembers your
-choice — the theme button in the header cycles light → dark → terminal →
-auto. **Terminal** is a phosphor-console look (near-black, mono everywhere,
-sharp corners, flat surfaces) for sysadmins; same layout and the same
-contrast budget as the other themes, only variables change.
-**Keyboard navigation:** `↑`/`↓` move between findings, `Enter`/`Space`
-opens/closes the focused one, `/` focuses search, `?` shows all shortcuts,
-`Esc` closes dialogs/menus/panels or clears search and filters, and `F11`
-toggles fullscreen in the desktop app (in the browser dashboard the browser
-keeps that key for itself). Every
-severity has an icon plus a text label, never color alone; status changes
-and confirmations are announced through live regions, and motion honors
-`prefers-reduced-motion`. While checks re-run, a spinner shows progress and
-the button is disabled.
+### The 11 views
+
+1. **Overview** — the operational dashboard. The verdict hero answers whether
+   the machine needs attention, with real severity and evidence-coverage
+   meters; if the assessment is incomplete or has partial evidence, the score
+   is shown as **WITHHELD / not authoritative** instead of a misleading number.
+   Below it: **Priority findings** (editorial list with Inspect/Open
+   Diagnostics), **System** summary, **Assessment** details (status, coverage,
+   scope, score reasons, identity & provenance), **Modules** (Security,
+   Infrastructure, Performance, Network, Diagnostics summaries derived from
+   check outcomes), **System activity** (checks needing attention and history
+   changes), and a collapsible **Full findings report** with the classic
+   grouping (Severity/Category), severity pills with live counts, search,
+   Auto-refresh, Expand all, Density, Checks matrix, Clear and thresholds
+   controls. Auto-refresh polls every 5s and pauses while you are searching,
+   filtering, or reading an open card; background polls never record history —
+   pressing **Re-run checks** does.
+2. **Security** — security command center over `ssh` and `security`: module
+   outcome hero, assessment banner, scope/domain strip, risk profile (severity
+   tiles, severity and provenance meters, checks in scope), per-domain evidence
+   cards with verified/unverified provenance and remediation rules.
+3. **Infrastructure** — service intelligence over `services`: outcome hero,
+   risk card (failure count, severity/provenance meters, evidence state),
+   Service explorer with failed-service evidence, and a *Scope & limits* note.
+4. **Performance** — resource observatory: structured telemetry snapshot
+   (CPU utilization sampled over a valid interval, logical cores and load
+   average, RAM/swap, filesystem capacity and disk I/O, CPU/memory/I/O PSI,
+   thermal sensors and supported GPU utilization/VRAM) plus memory/OOM,
+   storage and supporting diagnostic panels. Point-in-time readings only;
+   unsupported, unavailable, permission-denied and stale values are labelled
+   truthfully and never shown as zero or replaced with load average.
+5. **Network** — connectivity intelligence: summary tiles (default route, DNS,
+   time sync, WiFi, listening sockets), route-path instrument, interface cards
+   with operational state, IPv4/IPv6 addresses, link speed and interval-based
+   RX/TX rates, routing table, configured DNS resolvers and a listening socket
+   table that distinguishes loopback, interface-bound and all-interface
+   bindings without inferring Internet reachability. Legacy payloads without
+   telemetry fall back to the report's check evidence.
+6. **History** — system timeline: comparability summary (comparable /
+   incomplete / withheld / incompatible), comparable-only score trend and run
+   ledger, and the chronological timeline of stored runs with per-run
+   assessment metadata. Incomplete or differently-scoped runs stay visible but
+   are never used to infer improvement or score deltas. With no comparable
+   runs it explains what will appear and how to establish a baseline.
+7. **Reports** — reporting studio: a document-style preview of the current
+   report (masthead, system line, assessment pills, score reasons, findings,
+   provenance/evidence, supported proof counts) beside the export rail with
+   clear privacy boundaries — **Markdown** (redacted, copy or save file),
+   **JSON** (raw, unredacted clipboard), **PDF** (raw print dialog), **HTML**
+   (redacted standalone report, CLI-only).
+8. **Diagnostics** (`checks` route alias) — investigation console for every
+   registered check: compact coverage banner with outcome distribution and
+   reasons, search and severity/outcome/sort filters, context links, a
+   two-column Findings + Check outcomes explorer, and a detail pane on wide
+   screens with evidence, provenance, remediation and raw outcome reasons.
+9. **System** — machine identity: a passport hero (hostname, OS, kernel, arch,
+   profile, tags, health and resource tiles) plus grouped facts — *Read once*
+   vs *Read when something's wrong* — with copyable mono identifiers.
+10. **Schedule** — automation: serialized timer state (last run, next run,
+    timer state) with a last→next rail (`every 24h`), idle/off/needs-attention
+    states, copy-paste `--install-timer` / `--uninstall-timer` recipes and
+    Pro remote-delivery commands. Read-only: installing/removing stays a CLI
+    decision.
+11. **Settings** — configuration center: appearance and workspace (theme
+    swatches, density, finding grouping), runtime and updates (desktop alerts,
+    background polling, opt-in release check), diagnostics and data
+    (thresholds, ignored findings, schedule state), environment/version/support
+    information. Existing preference keys and backend endpoints are preserved;
+    unavailable states say why.
+
+### Report semantics in the UI
+
+- **Assessment/score:** only a COMPLETE, FULL assessment with authoritative
+  score shows a numeric health score. Otherwise the score is `WITHHELD` (or
+  `UNAVAILABLE`) and the reasons are shown (`PARTIAL_EVIDENCE`,
+  `CHECK_UNAVAILABLE`, `CHECK_SKIPPED`, etc.).
+- **Outcomes:** each check reports `PASS`, `FINDINGS`, `PARTIAL`,
+  `UNAVAILABLE`, `SKIPPED`, `NOT_APPLICABLE`, or an error state. Legacy
+  unknown format is no longer produced by built-in checks; positive absence
+  (e.g. no snap/ostree/no WiFi adapter) is an explicit observation.
+- **Provenance:** findings from a complete evidence-check are `VERIFIED`;
+  incomplete or legacy findings remain `UNVERIFIED`. Unverified remediation is
+  labelled *Suggested next step* rather than a verified fix.
+- **Privacy:** raw JSON/PDF are unredacted; Markdown/HTML exports scrub IPs,
+  MACs, UUIDs, serials, home paths and common secret shapes (pattern-based —
+  review before sharing). Search text is never written into the URL.
+
+### Themes, layout and accessibility
+
+**Themes:** the theme button cycles light → dark → terminal → auto. Light and
+Dark use the logo-derived brand palette on layered surfaces; **Terminal** is a
+restrained mono console for sysadmins. All themes consume the same semantic
+tokens in `src-gui/css/tokens.css` and share the same layout and contrast
+budget. The theme and density choices persist in `localStorage`; `?view=`,
+`?theme=`, `?sev=`, `?group=` and `?d=` deep-link state.
+
+**Responsive:** breakpoints cover 1920×1080 down to 390×844. The sidebar rail
+appears from 1100px; at ≥1200px the workspace uncaps (`html.wide`) and opens
+the master-detail pane for findings; below 700px the header wraps, the rail
+becomes a tab strip and tables/toolbars reflow. A compact density is the
+default for technical users and is remembered.
+
+**Keyboard:** `1`–`9` open Overview, History, Diagnostics, System, Schedule,
+Security, Infrastructure, Performance and Network; Reports/Settings are in the
+sidebar, tab strip or command palette. `Ctrl`/`Cmd`+`K` opens the command
+palette; `/` focuses search (and opens the full report on Overview);
+`↑`/`↓` navigate findings in the full report; `Enter`/`Space` opens/closes a
+finding (on wide screens `Enter` selects the detail pane); `?` opens shortcut
+help; `Esc` closes dialogs/menus or clears search and filters; `F11` toggles
+fullscreen in the desktop app.
+
+**Accessibility:** every severity has an icon plus a text label, never colour
+alone; status changes and confirmations are announced through live regions;
+focus is visible via `:focus-visible`; all motion honours
+`prefers-reduced-motion`; custom icons are inline SVG with `currentColor`
+(emoji fallbacks are kept for SVG-less environments). Contrast is verified by
+`scripts/check-contrast.mjs` (0 failures in all three themes).
+
+**Daily-check strip:** answers whether the machine checks itself tomorrow. It
+reads the user timer state from `GET /api/schedule` (read-only) and shows
+**on**, **off** (with a copy of `linvisor --install-timer`) or **needs
+attention**, plus the browser-alert state. It stays hidden in static `--html`
+exports.
+
+**Static exports (`--html`):** embed the report payload and the full dashboard;
+re-run, server-backed settings, schedule and stored history are unavailable
+and say so rather than pretending. The embedded report carries the same
+assessment/provenance semantics as the live dashboard.
 
 ## Desktop app (GUI)
 
-The same dashboard, as a native desktop window — launch it, and one click on
-**Re-run checks** gives you a fresh report. Built with Tauri v2: the window
-is a thin Rust shell that runs the exact same Node checks
-(`bin/linvisor.js --json`), so there is **zero duplication** between the CLI
-and the GUI — the checks are the single source of truth.
+The same dashboard as a native desktop window — launch it, and one click on
+**Re-run checks** gives you a fresh report. Built with Tauri v2: the window is
+a thin Rust shell that runs the exact same Node checks (`bin/linvisor.js
+--json`), so there is **zero duplication** between the CLI and the GUI — the
+checks are the single source of truth.
 
 **Prerequisites:** Node.js ≥ 20 (the checks run through Node), Rust, and the
 Tauri system libraries:
@@ -126,11 +196,11 @@ npm run gui:build
 ```
 
 The bundled app ships its own Node.js runtime (nothing to install on PATH).
-Set `LINVISOR_ROOT` to point at a LinVisor checkout if the bundled
-resources are unavailable, or `LINVISOR_NODE` to override the interpreter.
+Set `LINVISOR_ROOT` to point at a LinVisor checkout if the bundled resources
+are unavailable, or `LINVISOR_NODE` to override the interpreter.
 
-To put the app in your desktop menu, install the launcher (the deb/rpm
-bundles ship one automatically; this is for the AppImage or manual setups):
+To put the app in your desktop menu, install the launcher (the deb/rpm bundles
+ship one automatically; this is for the AppImage or manual setups):
 
 ```bash
 install -Dm644 packaging/linvisor.desktop ~/.local/share/applications/

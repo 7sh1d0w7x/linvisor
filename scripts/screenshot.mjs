@@ -11,12 +11,30 @@
  * Override the browser with CHROME_PATH=/path/to/chrome if needed.
  */
 import { chromium } from "playwright-core";
+import { existsSync, readdirSync } from "node:fs";
 
 const url = process.argv[2] || "http://127.0.0.1:43901/";
 
-const exe =
-  process.env.CHROME_PATH ||
-  `${process.env.HOME}/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome`;
+function findChromium() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const base = `${process.env.HOME}/.cache/ms-playwright`;
+  try {
+    const dirs = readdirSync(base).filter((d) => d.startsWith("chromium-")).sort().reverse();
+    for (const dir of dirs) {
+      for (const rel of ["chrome-linux64/chrome", "chrome-linux/chrome"]) {
+        const p = `${base}/${dir}/${rel}`;
+        if (existsSync(p)) return p;
+      }
+    }
+  } catch { /* no cache */ }
+  return null;
+}
+
+const exe = findChromium();
+if (!exe) {
+  console.error("no cached Chromium found — set CHROME_PATH or run `npx playwright install chromium`");
+  process.exit(2);
+}
 
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--no-sandbox"] });
 try {

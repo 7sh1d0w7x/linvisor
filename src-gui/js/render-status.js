@@ -116,11 +116,22 @@ function renderStatus(data) {
   const inf = findings.filter((f) => f.severity === "info").length;
 
   const msg = renderStatusMessage(findings);
-  const authoritative = data.scoreStatus === "AUTHORITATIVE" || (data.scoreStatus == null && typeof data.score === "number");
-  const hasScore = authoritative && typeof data.score === "number";
+  // Keep showing a legacy numeric score for compatibility, but only a COMPLETE
+  // assessment may claim an authoritative/healthy state.
+  const scorePresent = data.scoreStatus === "AUTHORITATIVE" || (data.scoreStatus == null && typeof data.score === "number");
+  const completeAssessment = assessmentComplete(data);
+  const authoritative = scorePresent && completeAssessment;
+  const hasScore = scorePresent && typeof data.score === "number";
   if (!authoritative) {
-    msg.headline = "Assessment " + String(data.assessment?.status || "incomplete").toLowerCase();
-    msg.sublabel = "Score " + String(data.scoreStatus || "unavailable").toLowerCase() + " — " + String(data.assessment?.coverage || "unknown").toLowerCase() + " evidence";
+    msg.headline = "Assessment " + String(data.assessment && data.assessment.status ? data.assessment.status : "unavailable").toLowerCase();
+    const reasonCodes = Array.isArray(data.scoreReasons) && data.scoreReasons.length
+      ? " · " + data.scoreReasons.map((r) => typeof r === "string" ? r : r && r.code).filter(Boolean).join(", ")
+      : "";
+    const scoreLabel = data.scoreStatus
+      ? String(data.scoreStatus).toLowerCase()
+      : (hasScore ? "legacy/unverified" : "unavailable");
+    msg.sublabel = "Score " + scoreLabel + " — " +
+      String(data.assessment?.coverage || "unknown").toLowerCase() + " evidence" + reasonCodes;
   }
   const { headline, sublabel } = msg;
 
@@ -138,7 +149,7 @@ function renderStatus(data) {
   /* The score lives in the rail now: a compact Health block — number, a
      progress hairline, the headline and one counts line. No gauge, no KPI
      tiles: those belong to a dashboard, and this is an application. */
-  const band = !hasScore ? "warn" : score >= 80 ? "ok" : score >= 50 ? "warn" : "bad";
+  const band = !completeAssessment || !hasScore ? "warn" : score >= 80 ? "ok" : score >= 50 ? "warn" : "bad";
   status.className = "status " + band;
   const deltaShort = scoreDelta === null ? "" : (scoreDelta > 0 ? "+" + scoreDelta : String(scoreDelta));
   const trace = pulseTrace(findings);

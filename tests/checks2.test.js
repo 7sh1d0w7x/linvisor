@@ -49,6 +49,8 @@ function sshMap(overrides = {}) {
   };
 }
 
+const findingsOf = (r) => Array.isArray(r) ? r : (r && Array.isArray(r.findings) ? r.findings : []);
+
 test("ssh: positive absence of server is a policy skip, not NOT_APPLICABLE", async () => {
   const ctx = stubCtx(sshMap({
     [SSH.service]: SSH_INACTIVE,
@@ -110,9 +112,11 @@ test("ssh: sane resolved config is informational and complete", async () => {
   assert.match(out.findings[0].evidence, /running daemon.*not queried/i);
 });
 
-test("snap: silent when snap is not installed", async () => {
+test("snap: PASS when snap is not installed", async () => {
   const ctx = stubCtx({});
-  assert.deepEqual(await snap.run(ctx), []);
+  const out = await snap.run(ctx);
+  assert.equal(out.state, "PASS");
+  assert.deepEqual(out.findings, []);
 });
 
 test("snap: pending refreshes with an active timer are informational", async () => {
@@ -121,7 +125,7 @@ test("snap: pending refreshes with an active timer are informational", async () 
     "snap refresh --list 2>/dev/null": "Name          Version   Rev    Publisher     Notes\ncore20        2/2026    2285   canonical**    -\nfirefox       140/2026  3797   mozilla       -\n",
     "systemctl list-timers snapd.* --no-pager 2>/dev/null": "NEXT                         LEFT       LAST                         PASSED    UNIT\nMon 2026-08-24 00:00:00 UTC  4 days     N/A                          N/A       snapd.refresh.timer",
   });
-  const findings = await snap.run(ctx);
+  const findings = findingsOf(await snap.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].code, /snap\/pending/);
@@ -133,7 +137,7 @@ test("snap: a large backlog is medium severity", async () => {
     "snap refresh --list 2>/dev/null": "Name          Version   Rev    Publisher\ncore20        1\ncore22        1\nfirefox       1\nspotify       1\nvlc           1\ngimp          1\n",
     "systemctl list-timers snapd.* --no-pager 2>/dev/null": "NEXT  LAST  UNIT\nMon 2026-08-24 00:00:00 UTC N/A  snapd.refresh.timer",
   });
-  const findings = await snap.run(ctx);
+  const findings = findingsOf(await snap.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
 });
@@ -143,11 +147,23 @@ test("snap: disabled refresh timer is flagged even with zero pending", async () 
     "command -v snap 2>/dev/null": "/usr/bin/snap",
     "snap refresh --list 2>/dev/null": "",
     "snap list 2>/dev/null": "Name  Version  Rev  Tracking\nfirefox 140 3797 latest/stable",
+    "systemctl list-timers snapd.* --no-pager 2>/dev/null": "",
   });
-  const findings = await snap.run(ctx);
+  const findings = findingsOf(await snap.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].code, /snap\/no-timer/);
+});
+
+test("snap: an unreadable timer probe is partial, not a disabled timer", async () => {
+  const ctx = stubCtx({
+    "command -v snap 2>/dev/null": "/usr/bin/snap",
+    "snap refresh --list 2>/dev/null": "",
+    "systemctl list-timers snapd.* --no-pager 2>/dev/null": { ok: false, code: 1, stdout: "", stderr: "" },
+  });
+  const out = await snap.run(ctx);
+  assert.equal(out.state, "PARTIAL");
+  assert.ok(!findingsOf(out).some((f) => f.code === "snap/no-timer"));
 });
 
 test("zram: healthy zram is informational", async () => {
@@ -155,10 +171,23 @@ test("zram: healthy zram is informational", async () => {
     "cat /proc/sys/vm/swappiness": "60",
     "swapon --show --bytes": "NAME       TYPE      SIZE        USED      PRIO\n/dev/zram0 partition 8388608000 1048576000 100",
   });
-  const findings = await zram.run(ctx);
+  const findings = findingsOf(await zram.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].code, /zram\/ok/);
+});
+
+test("zram: high swappiness with zram is described as intentional, not a warning", async () => {
+  const ctx = stubCtx({
+    "cat /proc/sys/vm/swappiness": "180",
+    "swapon --show --bytes": "NAME       TYPE      SIZE        USED      PRIO\n/dev/zram0 partition 8388608000 1048576000 100",
+  });
+  const findings = findingsOf(await zram.run(ctx));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].code, "zram/ok");
+  assert.match(findings[0].detail, /commonly intentional/);
+  assert.match(findings[0].detail, /no change is recommended/);
+  assert.doesNotMatch(findings[0].detail, /consider lowering/);
 });
 
 test("zram: compressed swap nearly full is medium", async () => {
@@ -166,7 +195,7 @@ test("zram: compressed swap nearly full is medium", async () => {
     "cat /proc/sys/vm/swappiness": "60",
     "swapon --show --bytes": "NAME       TYPE      SIZE        USED      PRIO\n/dev/zram0 partition 8388608000 7717519360 100",
   });
-  const findings = await zram.run(ctx);
+  const findings = findingsOf(await zram.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].code, /zram\/full/);
@@ -176,22 +205,28 @@ test("zram: no zram but very high swappiness is informational", async () => {
   const ctx = stubCtx({
     "cat /proc/sys/vm/swappiness": "100",
   });
-  const findings = await zram.run(ctx);
+  const findings = findingsOf(await zram.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].code, /zram\/swappiness/);
 });
 
 test("zram: no zram and sane swappiness is silent", async () => {
-  const ctx = stubCtx({ "cat /proc/sys/vm/swappiness": "60" });
-  assert.deepEqual(await zram.run(ctx), []);
+  const ctx = stubCtx({
+    "cat /proc/sys/vm/swappiness": "60",
+    "swapon --show --bytes": "",
+  });
+  const out = await zram.run(ctx);
+  assert.equal(out.state, "PASS");
+  assert.equal(out.evidence.requiredComplete, true);
+  assert.deepEqual(out.findings, []);
 });
 
 test("locales: broken locale is medium", async () => {
   const ctx = stubCtx({
     "env -u LC_ALL locale 2>&1": "locale: Cannot set LC_CTYPE to default locale: No such file or directory\nLANG=en_US.UTF-8\nLC_ALL=\n",
   });
-  const findings = await locales.run(ctx);
+  const findings = findingsOf(await locales.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].code, /locales\/broken/);
@@ -201,7 +236,10 @@ test("locales: healthy locale is silent", async () => {
   const ctx = stubCtx({
     "env -u LC_ALL locale 2>&1": "LANG=en_US.UTF-8\nLC_CTYPE=\"en_US.UTF-8\"\nLC_ALL=\n",
   });
-  assert.deepEqual(await locales.run(ctx), []);
+  const out = await locales.run(ctx);
+  assert.equal(out.state, "PASS");
+  assert.equal(out.evidence.requiredComplete, true);
+  assert.deepEqual(out.findings, []);
 });
 
 // The check greps widely and decides in JS, so the raw matches include things
@@ -209,7 +247,7 @@ test("locales: healthy locale is silent", async () => {
 // config, an explicit `false`, and a bare `[Autologin]` section header. All
 // three used to be reported as "Automatic login is enabled".
 const AUTOLOGIN_GREP =
-  "grep -rEn 'AutomaticLoginEnable|AutologinUser|autologin-user|\\[Autologin\\]|^[[:space:]]*User[[:space:]]*=' /etc/gdm /etc/gdm3 /etc/sddm.conf /etc/sddm.conf.d/ /etc/lightdm/ /etc/lxdm/ 2>/dev/null";
+  "err=0; for p in /etc/gdm /etc/gdm3 /etc/sddm.conf /etc/sddm.conf.d /etc/lightdm /etc/lxdm; do [ -e \"$p\" ] || continue; grep -rEn 'AutomaticLoginEnable|AutologinUser|autologin-user|\\[Autologin\\]|^[[:space:]]*User[[:space:]]*=' \"$p\" 2>/dev/null || { rc=$?; [ \"$rc\" -eq 1 ] || err=1; }; done; exit $((err * 2))";
 
 // Debian/Ubuntu/Mint keep the GDM config in /etc/gdm3 (Red Hat uses /etc/gdm),
 // so a check that only listed /etc/gdm never read an enabled autologin there.
@@ -218,7 +256,7 @@ test("autologin: the Debian GDM path (/etc/gdm3) is read", async () => {
     [AUTOLOGIN_GREP]:
       "/etc/gdm3/daemon.conf:3:AutomaticLoginEnable=true\n/etc/gdm3/daemon.conf:4:AutomaticLogin=jane\n",
   });
-  const findings = await autologin.run(ctx);
+  const findings = findingsOf(await autologin.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
 });
@@ -230,14 +268,14 @@ test("autologin: the commented example in Debian's daemon.conf is not enabled", 
   const ctx = stubCtx({
     [AUTOLOGIN_GREP]: "/etc/gdm3/daemon.conf:10:#  AutomaticLoginEnable = true\n/etc/gdm3/daemon.conf:11:#  AutomaticLogin = user1\n",
   });
-  assert.deepEqual(await autologin.run(ctx), []);
+  assert.deepEqual(findingsOf(await autologin.run(ctx)), []);
 });
 
 test("autologin: enabled automatic login is medium", async () => {
   const ctx = stubCtx({
     [AUTOLOGIN_GREP]: "/etc/sddm.conf.d/autologin.conf:3:AutologinUser=jane\n",
   });
-  const findings = await autologin.run(ctx);
+  const findings = findingsOf(await autologin.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].code, /security\/autologin/);
@@ -247,21 +285,21 @@ test("autologin: a commented example is not enabled", async () => {
   const ctx = stubCtx({
     [AUTOLOGIN_GREP]: "/etc/gdm/custom.conf:12:# AutomaticLoginEnable=true\n",
   });
-  assert.deepEqual(await autologin.run(ctx), []);
+  assert.deepEqual(findingsOf(await autologin.run(ctx)), []);
 });
 
 test("autologin: an explicit false is not enabled", async () => {
   const ctx = stubCtx({
     [AUTOLOGIN_GREP]: "/etc/gdm/custom.conf:12:AutomaticLoginEnable=false\n",
   });
-  assert.deepEqual(await autologin.run(ctx), []);
+  assert.deepEqual(findingsOf(await autologin.run(ctx)), []);
 });
 
 test("autologin: a bare [Autologin] section header sets nothing", async () => {
   const ctx = stubCtx({
     [AUTOLOGIN_GREP]: "/etc/sddm.conf.d/autologin.conf:1:[Autologin]\n",
   });
-  assert.deepEqual(await autologin.run(ctx), []);
+  assert.deepEqual(findingsOf(await autologin.run(ctx)), []);
 });
 
 test("autologin: SDDM User= inside an [Autologin] section is medium", async () => {
@@ -269,7 +307,7 @@ test("autologin: SDDM User= inside an [Autologin] section is medium", async () =
     [AUTOLOGIN_GREP]:
       "/etc/sddm.conf.d/autologin.conf:1:[Autologin]\n/etc/sddm.conf.d/autologin.conf:2:User=jane\n",
   });
-  const findings = await autologin.run(ctx);
+  const findings = findingsOf(await autologin.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].evidence, /User=jane/);
@@ -277,7 +315,7 @@ test("autologin: SDDM User= inside an [Autologin] section is medium", async () =
 
 test("autologin: no autologin config is silent", async () => {
   const ctx = stubCtx({});
-  assert.deepEqual(await autologin.run(ctx), []);
+  assert.deepEqual(findingsOf(await autologin.run(ctx)), []);
 });
 test("fstrim: weekly timer enabled is informational", async () => {
   const ctx = stubCtx({
@@ -285,7 +323,7 @@ test("fstrim: weekly timer enabled is informational", async () => {
     "systemctl is-enabled fstrim.timer 2>/dev/null": "enabled\n",
     "systemctl show fstrim.timer -p LastTriggerUSec --value 2>/dev/null": "Mon 2026-08-17 00:12:44 EEST\n",
   });
-  const findings = await fstrim.run(ctx);
+  const findings = findingsOf(await fstrim.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].code, /fstrim\/ok$/);
@@ -297,7 +335,7 @@ test("fstrim: continuous discard mount covers without a timer", async () => {
     "systemctl is-enabled fstrim.timer 2>/dev/null": "disabled\n",
     "findmnt -no OPTIONS -t ext4,xfs,btrfs,f2fs 2>/dev/null": "rw,relatime,discard=async,ssd\n",
   });
-  const findings = await fstrim.run(ctx);
+  const findings = findingsOf(await fstrim.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info");
   assert.match(findings[0].code, /discard/);
@@ -307,7 +345,7 @@ test("fstrim: HDD-only system stays silent", async () => {
   const ctx = stubCtx({
     "lsblk -dno NAME,ROTA 2>/dev/null": "sda 1\nsdb 1\n",
   });
-  assert.deepEqual(await fstrim.run(ctx), []);
+  assert.deepEqual(findingsOf(await fstrim.run(ctx)), []);
 });
 
 test("fstrim: SSD with no TRIM mechanism is medium with an enable fix", async () => {
@@ -315,7 +353,7 @@ test("fstrim: SSD with no TRIM mechanism is medium with an enable fix", async ()
     "lsblk -dno NAME,ROTA 2>/dev/null": "nvme0n1 0\nsda 1\n",
     "systemctl is-enabled fstrim.timer 2>/dev/null": "disabled\n",
   });
-  const findings = await fstrim.run(ctx);
+  const findings = findingsOf(await fstrim.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].fix, /systemctl enable --now fstrim\.timer/);
@@ -323,7 +361,7 @@ test("fstrim: SSD with no TRIM mechanism is medium with an enable fix", async ()
 
 test("fstrim: zram/loop ROTA=0 devices are not treated as SSDs", async () => {
   const ctx = stubCtx({ "lsblk -dno NAME,ROTA 2>/dev/null": "zram0 0\nloop0 0\n" });
-  const findings = await fstrim.run(ctx);
+  const findings = findingsOf(await fstrim.run(ctx));
   assert.equal(findings.length, 0, "no trimmable storage means TRIM is not applicable");
 });
 
@@ -336,7 +374,7 @@ test("zram: substantial compressed swap in use is described honestly, not called
     "cat /proc/sys/vm/swappiness": "60",
     "swapon --show --bytes": "NAME       TYPE      SIZE        USED      PRIO\n/dev/zram0 partition 8271224832 4939212390 100",
   });
-  const findings = await zram.run(ctx);
+  const findings = findingsOf(await zram.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].severity, "info", "60% is not a risk level; do not inflate it");
   assert.ok(!/healthy/i.test(findings[0].title), `do not call 60% occupancy healthy: ${findings[0].title}`);
@@ -348,16 +386,25 @@ test("zram: substantial compressed swap in use is described honestly, not called
 const KERNEL = "cat /proc/sys/kernel/tainted 2>/dev/null";
 
 test("kernel: a clean kernel produces no finding", async () => {
-  assert.deepEqual(await kernel.run(stubCtx({ [KERNEL]: "0\n" })), []);
+  const out = await kernel.run(stubCtx({ [KERNEL]: "0\n" }));
+  assert.equal(out.state, "PASS");
+  assert.equal(out.evidence.requiredComplete, true);
+  assert.deepEqual(out.findings, []);
 });
 
-test("kernel: an unreadable taint file stays silent", async () => {
-  assert.deepEqual(await kernel.run(stubCtx({})), [], "absence of the file is not a taint");
-  assert.deepEqual(await kernel.run(stubCtx({ [KERNEL]: "not-a-number\n" })), []);
+test("kernel: an unreadable taint file is UNAVAILABLE, not a taint finding or clean pass", async () => {
+  const missing = await kernel.run(stubCtx({}));
+  assert.equal(missing.state, "UNAVAILABLE");
+  assert.equal(missing.reasons[0].code, "SOURCE_UNREADABLE");
+  assert.deepEqual(missing.findings, []);
+  const malformed = await kernel.run(stubCtx({ [KERNEL]: "not-a-number\n" }));
+  assert.equal(malformed.state, "UNAVAILABLE");
+  assert.equal(malformed.reasons[0].code, "SOURCE_UNREADABLE");
+  assert.deepEqual(malformed.findings, []);
 });
 
 test("kernel: the proprietary bit is decoded", async () => {
-  const f = (await kernel.run(stubCtx({ [KERNEL]: "1\n" })))[0];
+  const f = findingsOf(await kernel.run(stubCtx({ [KERNEL]: "1\n" })))[0];
   assert.equal(f.code, "kernel/tainted");
   assert.equal(f.severity, "info", "an NVIDIA desktop is not a fault");
   assert.match(f.evidence, /proprietary module loaded/);
@@ -366,7 +413,7 @@ test("kernel: the proprietary bit is decoded", async () => {
 
 test("kernel: several flags are all named, out-of-tree included", async () => {
   // 1 (proprietary) | 12 (out-of-tree, 4096) | 13 (unsigned, 8192)
-  const f = (await kernel.run(stubCtx({ [KERNEL]: String(1 + 4096 + 8192) + "\n" })))[0];
+  const f = findingsOf(await kernel.run(stubCtx({ [KERNEL]: String(1 + 4096 + 8192) + "\n" })))[0];
   assert.match(f.evidence, /proprietary module loaded/);
   assert.match(f.evidence, /out-of-tree module/);
   assert.match(f.evidence, /unsigned module/);
@@ -374,7 +421,7 @@ test("kernel: several flags are all named, out-of-tree included", async () => {
 });
 
 test("kernel: a bit newer than the table is reported by number, not dropped", async () => {
-  const f = (await kernel.run(stubCtx({ [KERNEL]: String(1 << 25) + "\n" })))[0];
+  const f = findingsOf(await kernel.run(stubCtx({ [KERNEL]: String(1 << 25) + "\n" })))[0];
   assert.match(f.evidence, /unknown taint bit 25/);
 });
 
@@ -388,16 +435,16 @@ const NET_BASE = {
 };
 
 test("network: no conntrack module is silence, not a finding", async () => {
-  const findings = await network.run(stubCtx(NET_BASE));
+  const findings = findingsOf(await network.run(stubCtx(NET_BASE)));
   assert.deepEqual(findings.map((f) => f.code), ["network/ok"]);
 });
 
 test("network: a conntrack table at 85% is medium", async () => {
-  const findings = await network.run(stubCtx({
+  const findings = findingsOf(await network.run(stubCtx({
     ...NET_BASE,
     "cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null": "87040\n",
     "cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null": "102400\n",
-  }));
+  })));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "network/conntrack");
   assert.equal(findings[0].severity, "medium");
@@ -406,11 +453,11 @@ test("network: a conntrack table at 85% is medium", async () => {
 });
 
 test("network: a conntrack table at 96% is high", async () => {
-  const findings = await network.run(stubCtx({
+  const findings = findingsOf(await network.run(stubCtx({
     ...NET_BASE,
     "cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null": "98304\n",
     "cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null": "102400\n",
-  }));
+  })));
   assert.equal(findings[0].code, "network/conntrack");
   assert.equal(findings[0].severity, "high");
 });
@@ -453,11 +500,14 @@ const wd = (n = 1) => Array.from({ length: n }, () => "inotify wd:1 ino:2 sdev:3
 const fdPath = (pid, fd) => `/proc/${pid}/fdinfo/${fd}`;
 
 test("inotify: a healthy machine is silent", async () => {
-  assert.deepEqual(await inotify.run(inoCtx({ watches: wd(100), watched: fdPath(10, 3) + "\n", fds: "[...] anon_inode:inotify\n" })), []);
+  const out = await inotify.run(inoCtx({ watches: wd(100), watched: fdPath(10, 3) + "\n", fds: "[...] anon_inode:inotify\n" }));
+  assert.equal(out.state, "PASS");
+  assert.equal(out.evidence.requiredComplete, true);
+  assert.deepEqual(out.findings, []);
 });
 
 test("inotify: 80% observed is medium with low confidence and no sysctl command", async () => {
-  const f = (await inotify.run(inoCtx({ watches: wd(800), watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n" })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ watches: wd(800), watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n" })))[0];
   assert.equal(f.code, "inotify/watches-low");
   assert.equal(f.severity, "medium");
   assert.equal(f.confidence, "low");
@@ -467,13 +517,13 @@ test("inotify: 80% observed is medium with low confidence and no sysctl command"
 });
 
 test("inotify: an estimate is never graded high, even at 99%", async () => {
-  const f = (await inotify.run(inoCtx({ watches: wd(990), watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n" })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ watches: wd(990), watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n" })))[0];
   assert.equal(f.severity, "medium", "an approximate count cannot claim exhaustion");
 });
 
 test("inotify: four duplicate descriptors count four times, and say so", async () => {
   // One instance, one watch, four fds (dup) — the audit reproduction.
-  const f = (await inotify.run(inoCtx({ max: 4, watches: wd(4), watched: [1, 2, 3, 4].map((n) => fdPath(10, n)).join("\n") + "\n", fds: "anon_inode:inotify\n".repeat(4) })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ max: 4, watches: wd(4), watched: [1, 2, 3, 4].map((n) => fdPath(10, n)).join("\n") + "\n", fds: "anon_inode:inotify\n".repeat(4) })))[0];
   assert.equal(f.code, "inotify/watches-low");
   assert.match(f.title, /4 of 4/);
   assert.equal(f.confidence, "low");
@@ -483,13 +533,13 @@ test("inotify: four duplicate descriptors count four times, and say so", async (
 test("inotify: two independent instances with wd:1 are not merged", async () => {
   // Identical watch descriptors from different instances must both count; naive
   // dedupe by (pid, wd) or content would hide real usage.
-  const f = (await inotify.run(inoCtx({ max: 2, watches: wd(1) + wd(1), watched: fdPath(10, 3) + "\n" + fdPath(11, 3) + "\n", fds: "anon_inode:inotify\n".repeat(2) })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ max: 2, watches: wd(1) + wd(1), watched: fdPath(10, 3) + "\n" + fdPath(11, 3) + "\n", fds: "anon_inode:inotify\n".repeat(2) })))[0];
   assert.match(f.title, /2 of 2/);
   assert.match(f.evidence, /observed 2/);
 });
 
 test("inotify: an instance with no watches is counted from fd links", async () => {
-  const f = (await inotify.run(inoCtx({ maxi: 2, watches: "", watched: "", fds: "anon_inode:inotify\n".repeat(2) })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ maxi: 2, watches: "", watched: "", fds: "anon_inode:inotify\n".repeat(2) })))[0];
   assert.equal(f.code, "inotify/instances-low");
   assert.match(f.detail, /no watches/);
   assert.match(f.evidence, /inotify fds 2/);
@@ -497,7 +547,7 @@ test("inotify: an instance with no watches is counted from fd links", async () =
 
 test("inotify: permission-denied collection is a skip, never a healthy zero", async () => {
   const denied = "grep: /proc/10/fdinfo/3: Permission denied\n";
-  const f = (await inotify.run(inoCtx({ watches: denied, watched: denied, fds: "ls: cannot access '/proc/10/fd': Permission denied\n", watchCode: 2, watchedCode: 2, fdsCode: 2 })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ watches: denied, watched: denied, fds: "ls: cannot access '/proc/10/fd': Permission denied\n", watchCode: 2, watchedCode: 2, fdsCode: 2 })))[0];
   assert.equal(f.code, "inotify/skipped");
   assert.equal(f.severity, "info");
   assert.match(f.detail, /unreadable/);
@@ -505,52 +555,65 @@ test("inotify: permission-denied collection is a skip, never a healthy zero", as
 
 test("inotify: a partial scan keeps the finding but marks it partial", async () => {
   const denied = "grep: /proc/10/fdinfo/9: Permission denied\n";
-  const f = (await inotify.run(inoCtx({ max: 1000, watches: wd(900) + denied, watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n", watchCode: 2 })))[0];
+  const out = await inotify.run(inoCtx({ max: 1000, watches: wd(900) + denied, watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n", watchCode: 2 }));
+  assert.equal(out.state, "PARTIAL");
+  assert.equal(out.evidence.requiredComplete, false);
+  const f = findingsOf(out)[0];
   assert.equal(f.code, "inotify/watches-low");
   assert.equal(f.severity, "medium");
   assert.match(f.detail, /unreadable/);
   assert.match(f.evidence, /partial scan/);
 });
 
-test("inotify: an empty successful observation is silence, not a skip", async () => {
-  assert.deepEqual(await inotify.run(inoCtx({ watches: "", watched: "", fds: "" })), []);
+test("inotify: an empty successful observation is a verified PASS", async () => {
+  const out = await inotify.run(inoCtx({ watches: "", watched: "", fds: "" }));
+  assert.equal(out.state, "PASS");
+  assert.equal(out.evidence.requiredComplete, true);
+  assert.deepEqual(out.findings, []);
 });
 
 test("inotify: a timed-out scan is a skip", async () => {
-  const f = (await inotify.run(inoCtx({ timedOut: true })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ timedOut: true })))[0];
   assert.equal(f.code, "inotify/skipped");
   assert.match(f.detail, /timed out/);
 });
 
 test("inotify: no find or no readable procfs is a skip, not zero usage", async () => {
-  assert.equal((await inotify.run(inoCtx({ ps: false })))[0].code, "inotify/skipped");
-  assert.equal((await inotify.run(inoCtx({ readable: false })))[0].code, "inotify/skipped");
+  assert.equal(findingsOf(await inotify.run(inoCtx({ ps: false })))[0].code, "inotify/skipped");
+  assert.equal(findingsOf(await inotify.run(inoCtx({ readable: false })))[0].code, "inotify/skipped");
 });
 
 test("inotify: below the threshold there is no finding", async () => {
-  assert.deepEqual(await inotify.run(inoCtx({ watches: wd(799), watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n" })), []);
+  const out = await inotify.run(inoCtx({ watches: wd(799), watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n" }));
+  assert.equal(out.state, "PASS");
+  assert.deepEqual(out.findings, []);
 });
 
 test("inotify: partial visibility below the threshold is info, not silence", async () => {
   const denied = "grep: /proc/10/fdinfo/9: Permission denied\n";
-  const f = (await inotify.run(inoCtx({ max: 1000, watches: wd(100) + denied, watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n", watchCode: 2 })))[0];
+  const out = await inotify.run(inoCtx({ max: 1000, watches: wd(100) + denied, watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n", watchCode: 2 }));
+  const f = findingsOf(out)[0];
+  assert.equal(out.state, "PARTIAL");
   assert.equal(f.code, "inotify/partial");
   assert.equal(f.severity, "info", "limited permissions must not cost score");
   assert.equal(score([f]), 100, "an info finding is free");
   assert.match(f.detail, /incomplete/);
+  assert.equal((f.detail.match(/unreadable/gi) || []).length, 1, "the partial caveat must not be duplicated");
 });
 
 test("inotify: a race during the scan is not a partial observation", async () => {
   // A process that exits between the glob and the read is normal; it must not
   // produce a permanent info finding on a healthy machine.
   const race = "grep: /proc/99/fdinfo/3: No such file or directory\n";
-  assert.deepEqual(await inotify.run(inoCtx({ max: 1000, watches: wd(10) + race, watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n", watchCode: 2 })), []);
+  const out = await inotify.run(inoCtx({ max: 1000, watches: wd(10) + race, watched: fdPath(10, 3) + "\n", fds: "anon_inode:inotify\n", watchCode: 2 }));
+  assert.equal(out.state, "PASS");
+  assert.deepEqual(out.findings, []);
 });
 
 test("inotify: zero-watch descriptors are not double-counted", async () => {
   // 5 inotify fds, 2 of them watched → 5 instances, 3 without watches. The
   // estimate must not add watched + all fds.
-  const f = (await inotify.run(inoCtx({ maxi: 5, watches: wd(2), watched: fdPath(10, 3) + "\n" + fdPath(11, 3) + "\n", fds: "anon_inode:inotify\n".repeat(5) })))[0];
+  const f = findingsOf(await inotify.run(inoCtx({ maxi: 5, watches: wd(2), watched: fdPath(10, 3) + "\n" + fdPath(11, 3) + "\n", fds: "anon_inode:inotify\n".repeat(5) })))[0];
   assert.equal(f.code, "inotify/instances-low");
   assert.match(f.evidence, /observed 5 /);
   assert.match(f.detail, /3 of them/);
@@ -595,7 +658,7 @@ function gpuCtx(journal, dmesg = "", { bin = true } = {}) {
 }
 
 test("gpu-errors: Xid 79 is high — the card fell off the bus", async () => {
-  const f = (await gpuErrors.run(gpuCtx("Nov 18 10:00:01 host kernel: NVRM: Xid (PCI:0000:01:00): 79, pid=1234\n")))[0];
+  const f = (findingsOf(await gpuErrors.run(gpuCtx("Nov 18 10:00:01 host kernel: NVRM: Xid (PCI:0000:01:00): 79, pid=1234\n"))))[0];
   assert.equal(f.code, "gpu-errors/xid");
   assert.equal(f.severity, "high");
   assert.match(f.title, /Xid 79/);
@@ -603,45 +666,45 @@ test("gpu-errors: Xid 79 is high — the card fell off the bus", async () => {
 });
 
 test("gpu-errors: a recoverable Xid is medium and keeps the code", async () => {
-  const f = (await gpuErrors.run(gpuCtx("Nov 18 10:00:01 host kernel: NVRM: Xid (PCI:0000:01:00): 13, pid=99\n")))[0];
+  const f = (findingsOf(await gpuErrors.run(gpuCtx("Nov 18 10:00:01 host kernel: NVRM: Xid (PCI:0000:01:00): 13, pid=99\n"))))[0];
   assert.equal(f.severity, "medium");
   assert.match(f.title, /Xid 13/);
 });
 
 test("gpu-errors: an AMDGPU ring timeout is its own finding", async () => {
-  const f = (await gpuErrors.run(gpuCtx("Nov 18 10:00:01 host kernel: amdgpu 0000:03:00.0: ring gfx_0.0.0 timeout, signaled seq=1\n")))[0];
+  const f = (findingsOf(await gpuErrors.run(gpuCtx("Nov 18 10:00:01 host kernel: amdgpu 0000:03:00.0: ring gfx_0.0.0 timeout, signaled seq=1\n"))))[0];
   assert.equal(f.code, "gpu-errors/ring");
   assert.equal(f.severity, "medium");
 });
 
 test("gpu-errors: a failed GPU reset is reported, not hidden behind the timeout", async () => {
-  const f = (await gpuErrors.run(gpuCtx("Nov 18 10:00:02 host kernel: amdgpu: GPU reset failed\n")))[0];
+  const f = (findingsOf(await gpuErrors.run(gpuCtx("Nov 18 10:00:02 host kernel: amdgpu: GPU reset failed\n"))))[0];
   assert.equal(f.code, "gpu-errors/reset");
 });
 
 test("gpu-errors: Intel GPU hang is caught", async () => {
-  const f = (await gpuErrors.run(gpuCtx("Nov 18 10:00:03 host kernel: i915 0000:00:02.0: GPU HANG: ecode 12:1:85dffffb\n")))[0];
+  const f = (findingsOf(await gpuErrors.run(gpuCtx("Nov 18 10:00:03 host kernel: i915 0000:00:02.0: GPU HANG: ecode 12:1:85dffffb\n"))))[0];
   assert.equal(f.code, "gpu-errors/hang");
 });
 
 test("gpu-errors: the same fault with a journal prefix and a dmesg prefix counts once", async () => {
   // Real shape: journalctl prints "Nov 18 10:00:01 host kernel: ..." and dmesg
   // prints "[  123.456] ...". Comparing raw lines would count the event twice.
-  const f = (await gpuErrors.run(gpuCtx(
+  const f = (findingsOf(await gpuErrors.run(gpuCtx(
     "Nov 18 10:00:01 host kernel: NVRM: Xid (PCI:0000:01:00): 13, pid=99\n",
     "[  123.456] NVRM: Xid (PCI:0000:01:00): 13, pid=99\n",
-  )))[0];
+  ))))[0];
   assert.match(f.title, /1 event/, `the same fault twice is one event: ${f.title}`);
 });
 
 test("gpu-errors: a clean log is an explicit ok, not silence", async () => {
-  const f = (await gpuErrors.run(gpuCtx("")))[0];
+  const f = (findingsOf(await gpuErrors.run(gpuCtx(""))))[0];
   assert.equal(f.code, "gpu-errors/ok");
   assert.equal(f.severity, "info");
 });
 
 test("gpu-errors: no log tools is an explicit skip", async () => {
-  const f = (await gpuErrors.run(gpuCtx("", "", { bin: false })))[0];
+  const f = (findingsOf(await gpuErrors.run(gpuCtx("", "", { bin: false }))))[0];
   assert.equal(f.code, "gpu-errors/skipped");
 });
 
@@ -653,17 +716,17 @@ const GAMING_FLATPAK = "flatpak list --app 2>/dev/null | grep -icE 'steam|lutris
 const GAMING_PROCS = "pgrep -c -f '[p]roton|[w]ine(64|server)?' 2>/dev/null";
 
 test("max-map-count: a high limit is silent even with games installed", async () => {
-  assert.deepEqual(await maxMapCount.run(stubCtx({ [MMC]: "2147483642\n", [GAMING_BINS]: "/usr/bin/steam\n" })), []);
+  assert.deepEqual(findingsOf(await maxMapCount.run(stubCtx({ [MMC]: "2147483642\n", [GAMING_BINS]: "/usr/bin/steam\n" }))), []);
 });
 
 test("max-map-count: a low limit without gaming is not a finding", async () => {
   const ctx = stubCtx({ [MMC]: "65530\n", [GAMING_BINS]: "", [GAMING_FLATPAK]: "0\n", [GAMING_PROCS]: "0\n" });
-  assert.deepEqual(await maxMapCount.run(ctx), [], "a laptop that does not game is not at risk");
+  assert.deepEqual(findingsOf(await maxMapCount.run(ctx)), [], "a laptop that does not game is not at risk");
 });
 
 test("max-map-count: a low limit with Steam installed is medium", async () => {
   const ctx = stubCtx({ [MMC]: "65530\n", [GAMING_BINS]: "/usr/bin/steam\n", [GAMING_FLATPAK]: "0\n", [GAMING_PROCS]: "0\n" });
-  const f = (await maxMapCount.run(ctx))[0];
+  const f = (findingsOf(await maxMapCount.run(ctx)))[0];
   assert.equal(f.code, "max-map-count/low");
   assert.equal(f.severity, "medium");
   assert.match(f.evidence, /65530/);
@@ -672,12 +735,12 @@ test("max-map-count: a low limit with Steam installed is medium", async () => {
 
 test("max-map-count: a running Proton process is enough to flag it", async () => {
   const ctx = stubCtx({ [MMC]: "65530\n", [GAMING_BINS]: "", [GAMING_FLATPAK]: "0\n", [GAMING_PROCS]: "2\n" });
-  const f = (await maxMapCount.run(ctx))[0];
+  const f = (findingsOf(await maxMapCount.run(ctx)))[0];
   assert.match(f.evidence, /Proton\/Wine/);
 });
 
 test("max-map-count: an unreadable sysctl is silence", async () => {
-  assert.deepEqual(await maxMapCount.run(stubCtx({})), []);
+  assert.deepEqual(findingsOf(await maxMapCount.run(stubCtx({}))), []);
 });
 
 // --------------------------------------------------------- services: OpenRC --
@@ -686,9 +749,11 @@ const ALPINE = { id: "alpine", id_like: "" };
 
 test("services: OpenRC crashed services are high, with rc-service instructions", async () => {
   const ctx = stubCtx({
-    "rc-status --crashed 2>/dev/null": "crond\n",
+    "rc-status --crashed": "crond\n",
   }, ALPINE);
-  const f = (await services.run(ctx))[0];
+  const { state, findings } = await services.run(ctx);
+  assert.equal(state, "FINDINGS");
+  const f = findings[0];
   assert.equal(f.code, "services/failed");
   assert.equal(f.severity, "high");
   assert.match(f.evidence, /crond\topenrc/);
@@ -696,17 +761,21 @@ test("services: OpenRC crashed services are high, with rc-service instructions",
   assert.match(f.fix, /rc-service crond restart/);
 });
 
-test("services: an OpenRC system with nothing crashed is silent", async () => {
-  const ctx = stubCtx({ "rc-status --crashed 2>/dev/null": "" }, ALPINE);
-  assert.deepEqual(await services.run(ctx), []);
+test("services: an OpenRC system with nothing crashed is a clean PASS", async () => {
+  const ctx = stubCtx({ "rc-status --crashed": "" }, ALPINE);
+  const { state, findings } = await services.run(ctx);
+  assert.equal(state, "PASS");
+  assert.deepEqual(findings, []);
 });
 
 test("services: the --all fallback catches a crash on older OpenRC", async () => {
   const ctx = stubCtx({
-    "rc-status --crashed 2>/dev/null": "",
-    "rc-status --all 2>/dev/null | grep -i crashed": " sshd [  crashed  ]\n",
+    "rc-status --crashed": { ok: false, code: 1, stdout: "", stderr: "rc-status: unrecognized option: crashed\n" },
+    "rc-status --all": " sshd [  crashed  ]\n",
   }, ALPINE);
-  const f = (await services.run(ctx))[0];
+  const { state, findings } = await services.run(ctx);
+  assert.equal(state, "FINDINGS");
+  const f = findings[0];
   assert.equal(f.code, "services/failed");
   assert.match(f.evidence, /sshd/);
 });
@@ -726,7 +795,7 @@ function ostreeCtx(deployments) {
 }
 
 test("ostree: a staged deployment is reported as waiting for reboot", async () => {
-  const f = (await ostree.run(ostreeCtx([
+  const f = findingsOf(await ostree.run(ostreeCtx([
     { booted: true, staged: false, version: "45.1", timestamp: Math.floor(Date.now() / 1000) - 86400 },
     { booted: false, staged: true, version: "45.2", timestamp: Math.floor(Date.now() / 1000) },
   ])))[0];
@@ -738,7 +807,7 @@ test("ostree: a staged deployment is reported as waiting for reboot", async () =
 
 test("ostree: a same-version staged deployment is a deployment, not an image update", async () => {
   const now = Math.floor(Date.now() / 1000);
-  const f = (await ostree.run(ostreeCtx([
+  const f = findingsOf(await ostree.run(ostreeCtx([
     { booted: true, staged: false, version: "45.20261125", timestamp: now - 86400 },
     { booted: false, staged: true, version: "45.20261125", timestamp: now },
   ])))[0];
@@ -750,20 +819,24 @@ test("ostree: a same-version staged deployment is a deployment, not an image upd
 
 test("ostree: a booted image older than the limit is medium", async () => {
   const old = Math.floor(Date.now() / 1000) - 40 * 86400;
-  const f = (await ostree.run(ostreeCtx([{ booted: true, staged: false, version: "45.1", timestamp: old }])))[0];
+  const f = findingsOf(await ostree.run(ostreeCtx([{ booted: true, staged: false, version: "45.1", timestamp: old }])))[0];
   assert.equal(f.code, "ostree/stale");
   assert.equal(f.severity, "medium");
   assert.match(f.title, /40 days/);
 });
 
-test("ostree: a fresh booted image with nothing staged is silent", async () => {
+test("ostree: a fresh booted image with nothing staged is PASS", async () => {
   const fresh = Math.floor(Date.now() / 1000) - 2 * 86400;
-  assert.deepEqual(await ostree.run(ostreeCtx([{ booted: true, staged: false, version: "45.1", timestamp: fresh }])), []);
+  const out = await ostree.run(ostreeCtx([{ booted: true, staged: false, version: "45.1", timestamp: fresh }]));
+  assert.equal(out.state, "PASS");
+  assert.deepEqual(out.findings, []);
 });
 
-test("ostree: a classic system has no rpm-ostree and no finding", async () => {
+test("ostree: a classic system has no rpm-ostree and is a PASS", async () => {
   const ctx = stubCtx({});
-  assert.deepEqual(await ostree.run(ctx), []);
+  const out = await ostree.run(ctx);
+  assert.equal(out.state, "PASS");
+  assert.deepEqual(out.findings, []);
 });
 
 test("snap: 'All snaps up to date' is not one pending update", async () => {
@@ -772,7 +845,7 @@ test("snap: 'All snaps up to date' is not one pending update", async () => {
     "snap refresh --list 2>/dev/null": "All snaps up to date.\n",
     "systemctl list-timers snapd.* --no-pager 2>/dev/null": "NEXT  LAST  UNIT\nMon 2026-08-24 00:00:00 UTC N/A  snapd.refresh.timer",
   });
-  const findings = await snap.run(ctx);
+  const findings = findingsOf(await snap.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "snap/ok");
   assert.equal(findings[0].severity, "info");
@@ -784,7 +857,7 @@ test("snap: an unreadable refresh list is a skip, never 'up to date'", async () 
     "snap list 2>/dev/null": "Name  Version  Rev  Tracking\nfirefox 140 3797 latest/stable",
     "systemctl list-timers snapd.* --no-pager 2>/dev/null": "NEXT  LAST  UNIT\nMon 2026-08-24 00:00:00 UTC N/A  snapd.refresh.timer",
   });
-  const findings = await snap.run(ctx);
+  const findings = findingsOf(await snap.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "snap/skipped");
   assert.doesNotMatch(findings[0].title, /up to date/i);

@@ -109,5 +109,6 @@ function toggleAutoUpdateCheck() {
   const next = !autoUpdateEnabled();
   setAutoUpdate(next);
   showToast(next ? "\u2713 Automatic update check on (one GitHub request per load)" : "Automatic update check off");
+  if (typeof settingsSyncFromShell === "function") settingsSyncFromShell();
   return next;
 }

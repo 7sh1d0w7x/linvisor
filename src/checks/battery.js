@@ -3,19 +3,29 @@ import { lines, num, shq } from "../utils.js";
 
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
+import { checkOutcome, probeFailureReason, chooseFailureReason } from "./shared.js";
 
 export const battery = defineCheck({
   id: "battery",
   title: "Battery",
   category: "hardware",
   appliesTo: ["laptop"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:ls /sys/class/power_supply/ 2>/dev/null",
+    "file:/sys/class/power_supply/<supply>/type",
+    "file:/sys/class/power_supply/<battery>/capacity|status (optional wear: charge_full/charge_full_design)",
+  ],
+  optionalSources: ["file:/sys/class/power_supply/<battery>/charge_full", "file:/sys/class/power_supply/<battery>/charge_full_design"],
   async run(ctx) {
     const findings = [];
+    let incomplete = false;
     // Supply names come from readdir, but every interpolated path is quoted
     // anyway — a crafted name must never reach the shell unquoted.
     const sysfs = (s, prop) => shq(`/sys/class/power_supply/${s}/${prop}`);
     const res = await ctx.run(`ls /sys/class/power_supply/ 2>/dev/null`);
-    if (!res.ok) return findings;
+    if (!res.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(res)] });
 
     // Wireless-device "batteries" (Logitech receivers, game controllers)
     // show up here with type Battery but are not laptop batteries.
@@ -24,11 +34,14 @@ export const battery = defineCheck({
     // Two parallel phases: identify batteries first, then read capacity and
     // status only for the supplies that are actually batteries.
     const types = await Promise.all(
-      supplies.map(async (s) => ({
-        s,
-        type: (await ctx.run(`cat ${sysfs(s, "type")} 2>/dev/null`)).stdout.trim(),
-      }))
+      supplies.map(async (s) => {
+        const typeRes = await ctx.run(`cat ${sysfs(s, "type")} 2>/dev/null`);
+        const type = typeRes.stdout.trim();
+        return { s, type, typeOk: typeRes.ok && type !== "", typeRes };
+      })
     );
+    const unreadableTypes = types.filter((t) => !t.typeOk);
+    if (unreadableTypes.length > 0) incomplete = true;
     const batteries = types.filter((t) => t.type === "Battery");
 
     const states = await Promise.all(
@@ -39,21 +52,26 @@ export const battery = defineCheck({
           ctx.run(`cat ${sysfs(s, "charge_full")} 2>/dev/null`),
           ctx.run(`cat ${sysfs(s, "charge_full_design")} 2>/dev/null`),
         ]);
-        const design = num(fullDesign.stdout);
+        const design = fullDesign.ok && fullDesign.stdout.trim() !== "" ? num(fullDesign.stdout) : 0;
+        const fullValue = full.ok && full.stdout.trim() !== "" ? num(full.stdout) : null;
         const capValue = capacity.ok && capacity.stdout.trim() !== "" ? num(capacity.stdout) : null;
         return {
           s,
           cap: capValue !== null && capValue >= 0 && capValue <= 100 ? capValue : null,
           status: status.stdout.trim(),
           // Capacity lost to wear, e.g. 30 = the battery now holds 30% less
-          // than it did when new (0 when the values are unavailable).
-          wear: design > 0 ? Math.round((1 - num(full.stdout) / design) * 100) : null,
+          // than it did when new. Require both a positive reading and a
+          // positive design capacity; an unreadable charge_full must not
+          // become "100% wear".
+          wear: design > 0 && fullValue !== null && fullValue > 0
+            ? Math.max(0, Math.min(100, Math.round((1 - fullValue / design) * 100)))
+            : null,
         };
       })
     );
 
     for (const { s, cap, status, wear } of states) {
-      if (cap === null) continue; // no capacity reading; do not invent 0%
+      if (cap === null) { incomplete = true; continue; } // no capacity reading; do not invent 0%
       if (cap < 20) {
         findings.push(finding({
           severity: "medium",
@@ -69,7 +87,9 @@ export const battery = defineCheck({
           severity: "info",
           code: "battery/status",
           title: "Battery status",
-          detail: `The battery is at ${cap}% and ${status.toLowerCase() || "idle"}.`,
+          detail: status
+            ? `The battery is at ${cap}% and ${status.toLowerCase()}.`
+            : `The battery is at ${cap}%; its charging status could not be read.`,
           evidence: `${s}: capacity=${cap}% status=${status || "unknown"}`,
           fix: null,
           confidence: "high",
@@ -100,6 +120,13 @@ export const battery = defineCheck({
     }
 
     if (batteries.length === 0) {
+      if (unreadableTypes.length > 0) {
+        // A supply exists, but its type could not be read. Do not collapse
+        // that into "no battery" just because an earlier probe failed.
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [chooseFailureReason(unreadableTypes.map((t) => t.typeRes))],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "battery/none",
@@ -109,7 +136,10 @@ export const battery = defineCheck({
         fix: null,
         confidence: "high",
       }));
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
-    return findings;
+    return incomplete
+      ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings })
+      : checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

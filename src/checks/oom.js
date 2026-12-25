@@ -2,7 +2,7 @@
 import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { kernelLogReadable } from "./shared.js";
+import { kernelLogReadable, checkOutcome } from "./shared.js";
 
 /**
  * OOM kills — the #1 cause of "my app just disappeared" on 8–16 GB desktops.
@@ -13,6 +13,14 @@ export const oom = defineCheck({
   id: "oom",
   title: "Out-of-memory kills",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:kernel log readability probes (journalctl -k -n0, dmesg)",
+    "cmd:journalctl -k -n 500 --no-pager | grep OOM signatures",
+    "cmd:dmesg | grep OOM signatures",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const hasLog = await kernelLogReadable(ctx);
     const [kmsg, dmsg] = await Promise.all([
@@ -26,25 +34,31 @@ export const oom = defineCheck({
 
     if (uniq.length === 0) {
       if (!hasLog) {
-        return [finding({
-          severity: "info",
-          code: "oom/skipped",
-          title: "OOM log could not be read",
-          detail: "Neither the kernel journal nor dmesg is readable by this user, so out-of-memory kills could not be checked. A zero here would not mean none happened.",
-          evidence: "journalctl -k and dmesg: not readable",
-          fix: "Re-run as a user in the systemd-journal group, or with `sudo linvisor`.",
-          confidence: "high",
-        })];
+        return checkOutcome("UNAVAILABLE", {
+          reasons: ["SOURCE_UNREADABLE"],
+          findings: [finding({
+            severity: "info",
+            code: "oom/skipped",
+            title: "OOM log could not be read",
+            detail: "Neither the kernel journal nor dmesg is readable by this user, so out-of-memory kills could not be checked. A zero here would not mean none happened.",
+            evidence: "journalctl -k and dmesg: not readable",
+            fix: "Re-run as a user in the systemd-journal group, or with `sudo linvisor`.",
+            confidence: "high",
+          })],
+        });
       }
-      return [finding({
-        severity: "info",
-        code: "oom/ok",
-        title: "No out-of-memory kills detected",
-        detail: "The kernel has not killed any process for running out of memory in the recent log window. If the system recently froze, this confirms it was not an OOM kill.",
-        evidence: "journalctl -k + dmesg: no OOM signature in last 500 lines",
-        fix: null,
-        confidence: "high",
-      })];
+      return checkOutcome("FINDINGS", {
+        requiredComplete: true,
+        findings: [finding({
+          severity: "info",
+          code: "oom/ok",
+          title: "No out-of-memory kills detected",
+          detail: "The kernel has not logged an out-of-memory kill in the recent kernel log (journal + dmesg). If the system recently froze, no OOM kill appears in this log window; older rotated logs are not checked.",
+          evidence: "journalctl -k (last 500 lines) + dmesg: no OOM signature",
+          fix: null,
+          confidence: "high",
+        })],
+      });
     }
 
     // Count distinct KILL EVENTS, not log lines: one OOM produces both a
@@ -61,16 +75,19 @@ export const oom = defineCheck({
     // count tells the user if it is a one-off or a pattern.
     const sample = uniq.slice(-5).join("\n");
     const isRecent = events >= 2; // multiple kills = pattern = more urgent
-    return [finding({
-      severity: isRecent ? "high" : "medium",
-      code: "oom/kills",
-      title: `${events} OOM kill(s) in the recent kernel log`,
-      detail: events === 1
-        ? "The kernel killed a process to free memory. This is usually the direct cause of an app or desktop session disappearing under memory pressure."
-        : `The kernel killed ${events} processes recently to free memory. Repeated OOM kills mean the system is consistently overcommitted — the heaviest app is being sacrificed.`,
-      evidence: sample,
-      fix: "Close the heaviest apps (check `systemd-cgtop` or `ps aux --sort=-%mem | head`), enable zram (`zramctl` or `systemd-zram-generator`), or add RAM. After freeing memory, clear the log with `sudo journalctl --vacuum-time=1s` and re-run.",
-      confidence: "high",
-    })];
+    return checkOutcome("FINDINGS", {
+      requiredComplete: true,
+      findings: [finding({
+        severity: isRecent ? "high" : "medium",
+        code: "oom/kills",
+        title: `${events} OOM kill(s) in the recent kernel log`,
+        detail: events === 1
+          ? "The kernel killed a process to free memory. This is usually the direct cause of an app or desktop session disappearing under memory pressure."
+          : `The kernel killed ${events} processes recently to free memory. Repeated OOM kills mean the system is consistently overcommitted — the heaviest app is being sacrificed.`,
+        evidence: sample,
+        fix: "Close the heaviest apps (check `systemd-cgtop` or `ps aux --sort=-%mem | head`), enable zram (`zramctl` or `systemd-zram-generator`), or add RAM. Keep the kernel log as evidence for now — do not wipe it; it shows which processes were killed.",
+        confidence: "high",
+      })],
+    });
   },
 });

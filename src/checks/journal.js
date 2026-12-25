@@ -2,7 +2,7 @@
 import { journalLines, plural } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
-import { classifyHardwareLine } from "./shared.js";
+import { classifyHardwareLine, checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Messages that look scary but are routine noise on most distros.
@@ -69,6 +69,12 @@ export const journal = defineCheck({
   id: "journal",
   title: "System log errors (last 24 hours)",
   category: "software",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:journalctl -p err --since \"-24 hours\" --no-pager -o short 2>/dev/null (maxBuffer 64MB)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
     // Strip journalctl's "-- Boot ... --" separators: they appear once per
@@ -90,10 +96,16 @@ export const journal = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
     }
-    if (!res.ok && !res.truncated) return findings;
-    if (!res.stdout.trim()) return findings;
+    if (!res.ok && !res.truncated) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(res)] });
+    }
+    if (!res.stdout.trim()) {
+      return res.truncated
+        ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"] })
+        : checkOutcome("PASS", { requiredComplete: true });
+    }
 
     // `-o short` prints a multi-line message (a crash and its stack trace) as
     // one timestamped head line followed by indented continuation lines. Only
@@ -133,30 +145,32 @@ export const journal = defineCheck({
     // suspicious. Unrecognized ones get their own low-key informational row.
     if (meaningful.length > 0) {
       // Aggregate duplicates so 60 copies of the same message become one line.
+      // Keep the full message text: the old 90-character prefix hid the tail
+      // ("Read-only file system" became "Read-onl") in the visible evidence.
       const counts = new Map();
       for (const l of meaningful) {
-        const key = l.replace(/^[A-Z][a-z]{2} \d{2} \d{2}:\d{2}:\d{2} \S+ /, "").slice(0, 90);
+        const key = l.replace(/^[A-Z][a-z]{2} \d{2} \d{2}:\d{2}:\d{2} \S+ /, "").trim();
         counts.set(key, (counts.get(key) || 0) + 1);
       }
       const top = [...counts.entries()]
         .sort((a, b) => b[1] - a[1])
         .slice(0, 5)
         .map(([msg, count]) => `${msg}  (×${count})`);
-      const extra = unknown.length > 0 ? ` Plus ${plural(unknown.length, "unrecognized entry")} (possibly benign).` : "";
+      const extra = unknown.length > 0 ? ` Plus ${unknown.length} unrecognized ${unknown.length === 1 ? "entry" : "entries"} (possibly benign).` : "";
       findings.push(finding({
         severity: meaningful.length > 3 ? "medium" : "info",
         code: "journal/errors",
         title: `${plural(meaningful.length, "recognized error")} in the last 24 hours (${counts.size} unique)`,
-        detail: `These log entries match patterns that usually indicate a real problem.${extra} Use \`journalctl -p err -b\` to investigate.`,
+        detail: `These error-level entries matched known problem patterns (such as I/O, filesystem, OOM or authentication failures); review whether they are expected on this system.${extra} Use \`journalctl -p err -b\` to investigate.`,
         evidence: top.join("\n"),
-        fix: "Look up the exact message on your distro's docs or forums. For suspend/resume failures, see the 'Suspend hooks are failing' finding.",
+        fix: "Inspect the entries with `journalctl -p err --since \"-24 hours\"`. Look up the exact message on your distro's docs or forums. For suspend/resume failures, see the 'Suspend hooks are failing' finding.",
         confidence: "low",
       }));
     } else if (unknown.length > 0) {
       // Aggregate duplicates so 60 copies of the same message become one line.
       const counts = new Map();
       for (const l of unknown) {
-        const key = l.replace(/^[A-Z][a-z]{2} \d{2} \d{2}:\d{2}:\d{2} \S+ /, "").slice(0, 90);
+        const key = l.replace(/^[A-Z][a-z]{2} \d{2} \d{2}:\d{2}:\d{2} \S+ /, "").trim();
         counts.set(key, (counts.get(key) || 0) + 1);
       }
       const top = [...counts.entries()]
@@ -185,6 +199,12 @@ export const journal = defineCheck({
         confidence: "high",
       }));
     }
-    return findings;
+    if (res.truncated) {
+      return checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings });
+    }
+    if (findings.length > 0) {
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    return checkOutcome("PASS", { requiredComplete: true });
   },
 });

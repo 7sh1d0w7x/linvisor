@@ -42,6 +42,8 @@ const NO_SYSTEMD = { ok: false, code: 127, stdout: "", stderr: "", missing: true
 
 // ------------------------------------------------------------------ fstrim ----
 
+const findingsOf = (r) => Array.isArray(r) ? r : (r && Array.isArray(r.findings) ? r.findings : []);
+
 test("fstrim: a cron entry is a TRIM mechanism, not a missing one", async () => {
   const ctx = stubCtx({
     ...SSD,
@@ -50,7 +52,7 @@ test("fstrim: a cron entry is a TRIM mechanism, not a missing one", async () => 
     "systemctl is-enabled btrfs-trim.timer 2>/dev/null": NO_SYSTEMD,
     [CRON_PROBE]: "/etc/cron.weekly/fstrim\n",
   }, { id: "gentoo" });
-  const codes = (await fstrim.run(ctx)).map((f) => f.code);
+  const codes = (findingsOf(await fstrim.run(ctx))).map((f) => f.code);
   assert.ok(codes.includes("fstrim/ok"), `expected a healthy TRIM finding, got ${codes.join(",")}`);
   assert.ok(!codes.includes("fstrim/disabled"), "a cron fstrim is a working TRIM mechanism");
 });
@@ -62,7 +64,7 @@ test("fstrim: openSUSE's Btrfs trim timer counts as scheduled", async () => {
     "systemctl is-enabled fstrim.timer 2>/dev/null": "disabled\n",
     "systemctl is-enabled btrfs-trim.timer 2>/dev/null": "enabled\n",
   }, { id: "opensuse-tumbleweed", id_like: "suse" });
-  const codes = (await fstrim.run(ctx)).map((f) => f.code);
+  const codes = (findingsOf(await fstrim.run(ctx))).map((f) => f.code);
   assert.ok(codes.includes("fstrim/ok"), `expected a healthy TRIM finding, got ${codes.join(",")}`);
 });
 
@@ -74,7 +76,7 @@ test("fstrim: with no systemd and nothing scheduled, the finding must not name s
     "systemctl is-enabled btrfs-trim.timer 2>/dev/null": NO_SYSTEMD,
     [CRON_PROBE]: "",
   }, { id: "gentoo" });
-  const disabled = (await fstrim.run(ctx)).find((f) => f.code === "fstrim/disabled");
+  const disabled = (findingsOf(await fstrim.run(ctx))).find((f) => f.code === "fstrim/disabled");
   assert.ok(disabled, "an SSD with no TRIM mechanism at all is still a real finding");
   assert.ok(!/systemctl/.test(disabled.fix || ""), `fix must not prescribe systemd: ${disabled.fix}`);
 });
@@ -86,7 +88,7 @@ test("fstrim: the systemd timer still counts as scheduled", async () => {
     "systemctl is-enabled fstrim.timer 2>/dev/null": "enabled\n",
     "systemctl show fstrim.timer -p LastTriggerUSec --value 2>/dev/null": "Sun 2026-09-14 00:00:00 UTC\n",
   });
-  const codes = (await fstrim.run(ctx)).map((f) => f.code);
+  const codes = (findingsOf(await fstrim.run(ctx))).map((f) => f.code);
   assert.ok(codes.includes("fstrim/ok"), `expected a healthy TRIM finding, got ${codes.join(",")}`);
 });
 
@@ -106,7 +108,7 @@ test("flatpak: unused runtimes are not claimed, because the CLI cannot answer re
     [LIST_APPS]: "org.mozilla.firefox\torg.gnome.Platform/x86_64/46\n",
     [LIST_RUNTIMES]: "org.gnome.Platform/x86_64/46\norg.freedesktop.Platform.VAAPI.Intel/x86_64/25.08\n",
   });
-  const codes = (await flatpak.run(ctx)).map((f) => f.code);
+  const codes = findingsOf(await flatpak.run(ctx)).map((f) => f.code);
   assert.ok(!codes.includes("flatpak/unused-runtimes"), `must not claim unused runtimes: ${codes.join(",")}`);
 });
 
@@ -142,7 +144,7 @@ test("orphans: the openSUSE finding must not name dnf", async () => {
   const ctx = stubCtx({
     "zypper --non-interactive packages --unneeded 2>/dev/null": "i | libfoo\n i | libbar\n i | libbaz\n",
   }, { id: "opensuse-leap", id_like: "suse" });
-  const [f] = await orphans.run(ctx);
+  const [f] = findingsOf(await orphans.run(ctx));
   assert.equal(f.code, "orphans/some");
   assert.ok(!/\bdnf\b/.test(f.fix || ""), `openSUSE has no dnf: ${f.fix}`);
 });

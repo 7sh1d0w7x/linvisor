@@ -8,6 +8,7 @@
 
 async function fetchSchedule() {
   if (STATIC_DATA) return null;
+  if (typeof isDesktop === "function" && isDesktop()) return null;
   try {
     const res = await fetch("/api/schedule", { cache: "no-store" });
     if (!res.ok) return null;
@@ -99,10 +100,14 @@ function recipeHtml(cmd, primary) {
     '<button class="recipe-copy' + (primary ? " primary" : "") + '" type="button" data-copy="' + esc(cmd) + '" title="Copy this command">Copy</button></div>';
 }
 
-function scheduleViewHtml(s, notify, generatedAt) {
+function scheduleViewHtml(s, notify, generatedAt, { desktop = false } = {}) {
   const notifyBit = notify === "unavailable" ? ""
     : '<span class="sched-note"><span class="sched-sep" aria-hidden="true">\u00b7</span><span>Browser alerts ' + (notify === "on" ? "on" : "off") + "</span></span>";
   if (!s) {
+    if (desktop) {
+      return '<section class="vsec"><div class="vsec-head">Scheduled checks</div>' +
+        '<div class="sched-none" data-schedule-reason="desktop">Schedule state is unavailable in the desktop app. Manage the user systemd timer from the LinVisor CLI with <code>linvisor --install-timer</code> / <code>linvisor --uninstall-timer</code>.</div></section>';
+    }
     return '<section class="vsec"><div class="vsec-head">Scheduled checks</div>' +
       '<div class="sched-none">Schedule state is unavailable (static export or unreachable API).</div></section>';
   }
@@ -110,10 +115,28 @@ function scheduleViewHtml(s, notify, generatedAt) {
   const needs = s.installed && !s.active;
   const state = on ? "on" : needs ? "needs attention" : "off";
   const lastMs = Date.parse(generatedAt || "");
+  const lastTxt = schedAgo(generatedAt);
   const nextTxt = on && Number.isFinite(lastMs)
     ? schedAhead(lastMs + 86400000) + " \u00b7 " + fmtWhen(new Date(lastMs + 86400000).toISOString())
     : "\u2014";
+  const nextShort = on && Number.isFinite(lastMs) ? schedAhead(lastMs + 86400000)
+    : needs ? "timer inactive" : on ? "\u2014" : "not scheduled";
   const nextTitle = "The installed timer runs 24h after its last activation; Persistent catches up runs missed while the machine was off.";
+  /* A compact schedule rail: the cadence between the two real endpoints,
+     never a fabricated progress percentage. Off/inactive states dim the
+     next node and say so in words. */
+  const timeline =
+    '<div class="sched-timeline" data-state="' + (on ? "on" : needs ? "needs" : "off") + '" aria-hidden="true">' +
+      '<div class="sched-tl-track">' +
+        '<span class="sched-tl-node" aria-hidden="true"></span>' +
+        '<span class="sched-tl-span">every 24h</span>' +
+        '<span class="sched-tl-node is-next" aria-hidden="true"></span>' +
+      "</div>" +
+      '<div class="sched-tl-labels">' +
+        '<span class="sched-tl-label"><b>Last run</b><em>' + esc(lastTxt) + "</em></span>" +
+        '<span class="sched-tl-label is-next"><b>Next run</b><em>' + esc(nextShort) + "</em></span>" +
+      "</div>" +
+    "</div>";
   /* The state band is the instrument: times are mono and tabular so they
      read as readings, not prose. "Nothing to do" is the instrument's own
      footer — the outcome of the three readings above it, not a sentence
@@ -124,9 +147,10 @@ function scheduleViewHtml(s, notify, generatedAt) {
     : "";
   const instr =
     '<div class="sched-instr">' +
-      '<div class="si"><span class="si-k">Last run</span><span class="si-v si-vnum">' + esc(schedAgo(generatedAt)) + "</span></div>" +
+      '<div class="si"><span class="si-k">Last run</span><span class="si-v si-vnum">' + esc(lastTxt) + "</span></div>" +
       '<div class="si"><span class="si-k">Next run</span><span class="si-v si-vnum" title="' + esc(nextTitle) + '">' + esc(nextTxt) + "</span></div>" +
       '<div class="si"><span class="si-k">Timer</span><span class="si-v"><span class="dot' + (on ? "" : " stale") + '" aria-hidden="true"></span>' + esc(state) + "</span></div>" +
+      timeline +
       idle +
     "</div>" +
     '<div class="sched-cap">' +
@@ -147,7 +171,8 @@ function scheduleViewHtml(s, notify, generatedAt) {
 async function renderScheduleView() {
   const box = $("#schedview");
   if (!box) return;
-  box.innerHTML = scheduleViewHtml(await fetchSchedule(), browserNotifyState(), (lastReportData || {}).generatedAt);
+  const desktop = typeof isDesktop === "function" && isDesktop();
+  box.innerHTML = scheduleViewHtml(await fetchSchedule(), browserNotifyState(), (lastReportData || {}).generatedAt, { desktop });
 }
 
 function refreshSchedule() {

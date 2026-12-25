@@ -6,7 +6,7 @@
    retraining); History hosts the trend section; Checks renders the
    all-checks matrix inline. Choice persists across sessions. */
 
-const VIEWS = ["overview", "history", "checks", "system", "schedule"];
+const VIEWS = ["overview", ...MODULE_VIEW_IDS, "history", "reports", "checks", "system", "schedule", "settings"];
 let activeView = "overview";
 // Set when the URL supplied ?view= — setupViews() must then not clobber the
 // deep link with the remembered view.
@@ -42,7 +42,9 @@ function readUrlState() {
     if (typeof location === "undefined" || !location.search) return null;
     const p = new URLSearchParams(location.search);
     const out = {};
-    const view = p.get("view");
+    let view = p.get("view");
+    // "diagnostics" is an alias for the legacy "checks" view id.
+    if (view === "diagnostics") view = "checks";
     if (view && VIEWS.includes(view)) out.view = view;
     const sev = p.get("sev");
     if (sev && ["all", "high", "medium", "info"].includes(sev)) out.sev = sev;
@@ -108,13 +110,38 @@ function setupUrlSync() {
   } catch {}
 }
 
-const VIEW_LABELS = { overview: "Overview", history: "History", checks: "Checks", system: "System", schedule: "Schedule" };
+const VIEW_LABELS = { overview: "Overview", security: "Security", infrastructure: "Infrastructure", performance: "Performance", network: "Network", history: "History", reports: "Reports", checks: "Diagnostics", system: "System", schedule: "Schedule", settings: "Settings" };
+
+let __viewEnterTimer = null;
+/* Scoped to a view switch (never to periodic polling renders): a short
+   class window lets the CSS reveal real instruments — meters, bars, timeline
+   rails — from their true values without replaying on every 5s refresh. */
+function markViewEntering(pane) {
+  if (!pane || !pane.classList || typeof pane.classList.add !== "function") return;
+  try { pane.classList.remove("is-entering"); } catch {}
+  try {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => { try { pane.classList.add("is-entering"); } catch {} });
+    } else {
+      pane.classList.add("is-entering");
+    }
+  } catch {
+    try { pane.classList.add("is-entering"); } catch {}
+  }
+  try { clearTimeout(__viewEnterTimer); } catch {}
+  try {
+    __viewEnterTimer = setTimeout(() => {
+      try { pane.classList.remove("is-entering"); } catch {}
+    }, 700);
+  } catch {}
+}
 
 function viewTabs() {
   return [...document.querySelectorAll("#viewtabs .viewtab")];
 }
 
 function switchView(name, { focusTab = false } = {}) {
+  if (name === "diagnostics") name = "checks";
   if (!VIEWS.includes(name)) return;
   activeView = name;
   try { localStorage.setItem("ld-view", name); } catch {}
@@ -122,6 +149,7 @@ function switchView(name, { focusTab = false } = {}) {
     const pane = document.getElementById("view-" + id);
     if (pane) pane.hidden = id !== name;
   }
+  markViewEntering(document.getElementById("view-" + name));
   // The sidebar itself is persistent, but the report sections inside it
   // (breakdown, severity, categories) only make sense on Overview. The
   // Health block is global — it stays on every view.
@@ -134,17 +162,33 @@ function switchView(name, { focusTab = false } = {}) {
     b.setAttribute("aria-selected", String(on));
     b.tabIndex = on ? 0 : -1;
     if (on && focusTab) b.focus();
+    if (on) {
+      // The mobile tab strip scrolls horizontally; keep the active view visible.
+      const strip = b.parentElement;
+      if (strip && typeof strip.scrollTo === "function" && strip.scrollWidth > strip.clientWidth) {
+        const left = b.offsetLeft - (strip.clientWidth - b.offsetWidth) / 2;
+        try { strip.scrollTo({ left: Math.max(0, left), behavior: scrollBehavior() }); } catch {}
+      }
+    }
   });
   // Status bar (wide desktop chrome) mirrors the active view.
   const sbarView = document.getElementById("sbar-view");
   if (sbarView) sbarView.textContent = VIEW_LABELS[name] || name;
-  if (name === "checks") renderChecksView();
+  if (name === "checks") renderDiagnosticsView();
   if (name === "schedule") renderScheduleView();
+  if (name === "reports") renderReportsView();
+  if (name === "settings") renderSettingsView();
+  if (MODULE_VIEW_IDS.includes(name)) renderModuleView(name);
   if (name === "overview") {
     // Coming back: keep the report exactly where the filters left it.
     syncGroupsOpen();
     applyFilters();
   }
+  try {
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      window.scrollTo({ top: 0, behavior: scrollBehavior() });
+    }
+  } catch {}
   syncUrlState();
   syncAutoPausedUI();
 }
@@ -179,7 +223,8 @@ function setupViews() {
   if (!urlViewApplied) {
     try {
       const saved = localStorage.getItem("ld-view");
-      if (VIEWS.includes(saved)) activeView = saved;
+      const normalized = saved === "diagnostics" ? "checks" : saved;
+      if (VIEWS.includes(normalized)) activeView = normalized;
     } catch {}
   }
   const bar = document.getElementById("viewtabs");

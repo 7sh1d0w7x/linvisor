@@ -32,6 +32,18 @@ function syncAutoPausedUI() {
   autoBtn.setAttribute("aria-label", autoBtn.title);
 }
 
+/* Settings + toolbar share one session-level toggle. Auto-refresh is not
+   persisted in localStorage (existing behavior); Settings labels it as a
+   session preference. */
+function setAutoRefreshPreference(on) {
+  autoRefresh = !!on;
+  const autoBtn = $("#autorefresh");
+  if (autoBtn) autoBtn.classList.toggle("on", autoRefresh);
+  syncAutoPausedUI();
+  if (typeof settingsSyncFromShell === "function") settingsSyncFromShell();
+  return autoRefresh;
+}
+
 async function poll() {
   if (pollPaused()) return;
   pollBusy = true;
@@ -61,10 +73,8 @@ function setupPolling() {
   if (autoBtn) {
     autoBtn.setAttribute("aria-pressed", String(autoRefresh));
     autoBtn.addEventListener("click", () => {
-      autoRefresh = !autoRefresh;
-      autoBtn.classList.toggle("on", autoRefresh);
-      syncAutoPausedUI();
-      showToast(autoRefresh ? "Auto-refresh on" : "Auto-refresh off");
+      const on = setAutoRefreshPreference(!autoRefresh);
+      showToast(on ? "Auto-refresh on" : "Auto-refresh off");
     });
   }
   setInterval(syncAutoPausedUI, 1000);

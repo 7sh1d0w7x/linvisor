@@ -53,7 +53,8 @@ test("reportSchema: documents every optional top-level field the payload carries
     "lastRunAt", "unchanged", "scoreBreakdown", "durations",
     "diffSinceLast", "historyDisabled", "changeMessage", "skippedChecks",
     "checksAtomicSkipped", "ignoredCount", "scoreStatus", "scoreReasons",
-    "assessment", "checkOutcomes", "identity", "catalogVersion",
+    "assessment", "checkOutcomes", "identity", "catalogVersion", "checkDurations",
+    "telemetry",
   ]) {
     assert.ok(key in reportSchema.properties, `schema should document ${key}`);
   }
@@ -80,4 +81,26 @@ test("reportSchema: nullable fields allow null where the runtime emits null", ()
     assert.ok(Array.isArray(t) && t.includes("null"), `${key} must allow null`);
   }
   assert.equal(reportSchema.properties.scoreBreakdown.items.required.includes("penalty"), true);
+});
+
+test("reportSchema: telemetry is an optional, versioned additive contract", () => {
+  assert.equal("telemetry" in reportSchema.properties, true);
+  assert.equal(reportSchema.required.includes("telemetry"), false);
+  assert.equal(reportSchema.properties.schemaVersion.const, 2);
+  assert.equal(reportSchema.definitions.telemetry.properties.version.const, 1);
+  assert.ok(reportSchema.definitions.telemetry.properties.sample);
+  assert.ok(reportSchema.definitions.telemetry.properties.performance);
+  assert.ok(reportSchema.definitions.telemetry.properties.network);
+  assert.deepEqual(reportSchema.definitions.telemetryStatus.enum, [
+    "available", "partial", "unavailable", "unsupported", "permission-denied", "stale",
+  ]);
+});
+
+test("reportSchema: checkDurations documents the dashboard per-check timing entries", () => {
+  const prop = reportSchema.properties.checkDurations;
+  assert.equal(prop.type, "array");
+  assert.equal(prop.items.type, "object");
+  assert.ok(prop.items.required.includes("check"));
+  assert.ok(prop.items.required.includes("ms"));
+  assert.equal(prop.items.properties.ms.minimum, 0);
 });

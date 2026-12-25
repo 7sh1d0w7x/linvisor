@@ -4,11 +4,19 @@
    the Health block is pulled back into the flow and every other aside section
    is dropped. */
 @media print {
-  header .actions, .toolbar, #toast-wrap, footer, .history, #fixed, #skipped, #diff,
+  .app-header .actions, .toolbar, #toast-wrap, footer, .history, #fixed, #skipped, #diff,
   #sidebar .sb-views, #sidebar .sb-block:not(.sb-health), .skel, .skip-link, .modal { display: none !important; }
+  /* Reporting Studio prints only the report preview; Settings/history tooling
+     is screen-only. */
+  .view-head, .rp-export-panel, .rp-linkbtn, .rp-privacy-summary,
+  .st-shell, .history-timeline, .history-empty { display: none !important; }
+  .rp-studio { display: block !important; max-width: none !important; }
+  .rp-preview-card { background: var(--print-bg) !important; color: var(--print-text) !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
+  .rp-finding { background: transparent !important; border-color: var(--print-border) !important; break-inside: avoid; }
+  .rp-pill, .rp-tag, .rp-local-note { border-color: var(--print-border) !important; color: var(--print-text) !important; background: transparent !important; }
   .layout { display: block !important; }
-  body { background: #fff !important; color: #111 !important; padding: 12px !important; background-image: none !important; }
-  .status, .group, .card, .crow { box-shadow: none !important; break-inside: avoid; border: 1px solid #ddd !important; }
+  body { background: var(--print-bg) !important; color: var(--print-text) !important; padding: 12px !important; background-image: none !important; }
+  .status, .group, .card, .crow { box-shadow: none !important; break-inside: avoid; border: 1px solid var(--print-border) !important; }
   .card-body { animation: none !important; }
 
   /* The rail itself is gone on paper — only its Health block remains. */
@@ -18,6 +26,6 @@
   /* Keep the brand mark and health colors in print — browsers strip
      backgrounds by default and may drop var()-driven fills. */
   .logo, .pulse-live, .pulse-dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .logo svg path { stroke: #08233E !important; }   /* Midnight navy on paper */
-  .pulse-track { stroke: #e5e5e5 !important; }
+  .logo svg path { stroke: var(--print-navy) !important; }   /* Midnight navy on paper */
+  .pulse-track { stroke: var(--print-track) !important; }
 }

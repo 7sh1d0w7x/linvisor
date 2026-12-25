@@ -3,6 +3,7 @@ import { lines, plural, shq, TIMEOUT_MS } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { pkgInstall } from "../distro.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Disk health via SMART. smartctl needs root to read most devices, so this
@@ -15,6 +16,13 @@ export const smart = defineCheck({
   id: "smart",
   title: "Disk health (SMART)",
   category: "hardware",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:smartctl --scan 2>/dev/null",
+    "cmd:smartctl -H -c <device> (up to 4 scanned devices)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
@@ -29,17 +37,19 @@ export const smart = defineCheck({
         fix: `Install smartmontools (${pkgInstall(ctx.dist, "smartmontools")}) and re-run.`,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
     }
-    if (!scan.ok || scan.stdout.trim() === "") {
+    if (!scan.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(scan)] });
+    if (scan.stdout.trim() === "") {
       // smartctl present but no SMART-capable devices — nothing to check.
-      return findings;
+      return checkOutcome("PASS", { requiredComplete: true });
     }
 
     const devices = [...new Set(lines(scan.stdout).map((l) => l.split(/\s+/)[0]).filter(Boolean))];
 
     let checked = 0;
     let blocked = false;
+    let unreadable = false;
     for (const dev of devices.slice(0, 4)) {
       const res = await ctx.run(`smartctl -H -c ${shq(dev)}`, { timeoutMs: TIMEOUT_MS.SMART });
       const text = res.stdout || "";
@@ -61,7 +71,9 @@ export const smart = defineCheck({
       }
       if (!res.ok) {
         // Permission denied (SMART reads usually need root) — say so once.
-        if (/permission/i.test(res.stderr || "")) blocked = true;
+        // smartctl prints this to stdout on some versions, stderr on others.
+        unreadable = true;
+        if (/permission|operation not permitted/i.test(`${res.stdout || ""}\n${res.stderr || ""}`)) blocked = true;
         continue; // unsupported device — skip silently
       }
       if (/PASSED|OK/.test(text)) {
@@ -90,7 +102,16 @@ export const smart = defineCheck({
         fix: null,
         confidence: "high",
       }));
+      return checkOutcome("PARTIAL", { reasons: ["PERMISSION_DENIED"], findings });
     }
-    return findings;
+    if (findings.length > 0) {
+      return unreadable
+        ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings })
+        : checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    if (devices.length > 0) {
+      return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
+    }
+    return checkOutcome("PASS", { requiredComplete: true });
   },
 });

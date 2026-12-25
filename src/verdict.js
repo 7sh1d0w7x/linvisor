@@ -17,8 +17,9 @@
  * with an empty reason list and a separate internal `contractGap` marker; the
  * public contract for that state is deliberately left open (see B2.3 report).
  *
- * The verdict is internal: no renderer, history entry or public payload
- * consumes it in this slice.
+ * The CLI, JSON report payload, history entries and dashboard consume the
+ * resulting assessment/verdict; the fail-closed rules above are part of the
+ * public contract, not just an internal helper.
  */
 import { scoreEligibility, exitCodeFor } from "./assessment.js";
 

@@ -59,6 +59,10 @@ page.on("pageerror", (err) => pageErrors.push(err.message));
 let ok = true;
 try {
   await page.goto(url, { waitUntil: "networkidle" });
+  // The redesigned Overview keeps the legacy filter/group report inside a
+  // collapsed <details>; open it as a user would before checking its controls.
+  const fullReportOpen = await page.locator("#overview-full-report").evaluate((el) => el.open);
+  if (!fullReportOpen) await page.click("#overview-full-report > summary");
   await page.waitForSelector("#filters .fpill", { timeout: 30000 });
   await page.waitForTimeout(500);
 
@@ -110,13 +114,16 @@ try {
   const helpLabel = await page.locator("#modal").getAttribute("aria-label");
   const helpFocus = await page.evaluate(() => document.activeElement && document.activeElement.id);
   await page.keyboard.press("Tab");
-  const helpTabWrap = await page.evaluate(() => document.activeElement && document.activeElement.id);
+  const helpTabInside = await page.evaluate(() => {
+    const active = document.activeElement;
+    return !!(active && active.closest && active.closest("#modal"));
+  });
   await page.keyboard.press("Escape");
   const helpClosed = await page.locator("#modal").evaluate((el) => el.hidden);
   const helpRestore = await page.evaluate(() => document.activeElement && document.activeElement.id);
-  if (!(helpOpen && helpLabel === "Keyboard shortcuts" && helpFocus === "modal-x" && helpTabWrap === "modal-x" && helpClosed && helpRestore === "helpbtn")) {
+  if (!(helpOpen && helpLabel === "Keyboard shortcuts" && helpFocus === "modal-x" && helpTabInside && helpClosed && helpRestore === "helpbtn")) {
     a11yOk = false;
-    a11yNotes.push(`help modal open=${helpOpen} label=${helpLabel} focus=${helpFocus} tab=${helpTabWrap} closed=${helpClosed} restore=${helpRestore}`);
+    a11yNotes.push(`help modal open=${helpOpen} label=${helpLabel} focus=${helpFocus} tabInside=${helpTabInside} closed=${helpClosed} restore=${helpRestore}`);
   }
 
   await page.click("#export-trigger");

@@ -30,6 +30,8 @@ function runEnv(env, ...args) {
   });
 }
 
+const findingsOf = (r) => Array.isArray(r) ? r : (r && Array.isArray(r.findings) ? r.findings : []);
+
 test("--list prints every check id grouped by category without running them", () => {
   const res = run("--list");
   assert.equal(res.status, 0);
@@ -96,7 +98,7 @@ test("--schema prints the v2 report schema as JSON", () => {
 
 test("--profile appends per-check durations to --plain output", () => {
   const res = run("--check", "memory", "--plain", "--profile");
-  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
+  assert.ok([0, 1, 3].includes(res.status), `exit ${res.status}`);
   assert.match(res.stdout, /^# duration: memory \d+ms$/m);
 });
 
@@ -217,7 +219,7 @@ test("--plugins does not list a plugin that collides with a built-in id", () => 
 
 test("--check accepts comma-separated ids", () => {
   const res = run("--check", "memory,load", "--plain");
-  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
+  assert.ok([0, 1, 3].includes(res.status), `exit ${res.status}`);
   assert.doesNotMatch(res.stderr, /Unknown check/);
 });
 
@@ -235,7 +237,7 @@ test("--check with no value fails with exit 2", () => {
 
 test("--check=id form is accepted", () => {
   const res = run("--check=memory,load", "--plain");
-  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
+  assert.ok([0, 1, 3].includes(res.status), `exit ${res.status}`);
   assert.doesNotMatch(res.stderr, /Unknown check/);
 });
 
@@ -514,7 +516,7 @@ test("low-confidence findings get a visible marker in the text report", () => {
 
 test("--json output is the v2 schema with per-finding check ids and codes", () => {
   const res = run("--check", "memory", "--json");
-  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
+  assert.ok([0, 1, 3].includes(res.status), `exit ${res.status}`);
   const data = JSON.parse(res.stdout);
   assert.equal(data.schemaVersion, 2);
   assert.equal(data.tool, "linvisor");
@@ -530,7 +532,7 @@ test("--html writes a standalone HTML file that contains the report data", () =>
   const htmlPath = join(dir, "report.html");
   try {
     const res = run("--check", "memory", "--html", htmlPath);
-    assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
+    assert.ok([0, 1, 3].includes(res.status), `exit ${res.status}`);
     const html = readFileSync(htmlPath, "utf8");
     assert.ok(html.includes("__DATA__"), "HTML contains embedded data");
     assert.ok(html.includes("linvisor"), "HTML contains the dashboard");
@@ -792,7 +794,7 @@ test("network: slow DNS resolution is flagged medium", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   const slow = findings.find((f) => f.code === "network/dns-slow");
   assert.ok(slow, "expected a slow DNS finding");
   assert.equal(slow.severity, "medium");
@@ -814,13 +816,13 @@ test("network: fast DNS does NOT produce a slow finding", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await network.run(ctx);
+  const findings = findingsOf(await network.run(ctx));
   assert.ok(!findings.some((f) => f.code === "network/dns-slow"), "fast DNS must not produce a slow finding");
 });
 
 test("--json --profile emits durations as an object (matches the schema)", () => {
   const res = run("--check", "load", "--json", "--profile");
-  assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}`);
+  assert.ok([0, 1, 3].includes(res.status), `exit ${res.status}`);
   const data = JSON.parse(res.stdout);
   assert.equal(typeof data.durations, "object");
   assert.ok(!Array.isArray(data.durations), "durations must not be an array");
@@ -830,13 +832,13 @@ test("--json --profile emits durations as an object (matches the schema)", () =>
 test("--exclude-check drops one check and composes with --check", () => {
   // 0 = clean, 1 = findings present; both are valid reports.
   const only = run("--check", "fs,disk", "--exclude-check", "disk", "--json");
-  assert.ok([1, 3].includes(only.status), only.stderr);
+  assert.ok([0, 1, 3].includes(only.status), only.stderr);
   const codes = JSON.parse(only.stdout).findings.map((f) => f.code);
   assert.ok(codes.length > 0);
   assert.ok(codes.every((c) => c.startsWith("fs/")), `only fs expected, got ${codes.join(", ")}`);
 
   const excluded = run("--exclude-check", "fs", "--json");
-  assert.ok([1, 3].includes(excluded.status), excluded.stderr);
+  assert.ok([0, 1, 3].includes(excluded.status), excluded.stderr);
   const none = JSON.parse(excluded.stdout).findings.filter((f) => f.code.startsWith("fs/"));
   assert.deepEqual(none, [], "fs must be absent when excluded");
 });

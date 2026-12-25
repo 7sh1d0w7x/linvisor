@@ -7,7 +7,7 @@
   /* The toolbar sticks under the header, so it must be opaque or the
      scrolling rows show through it. */
   html.wide .toolbar { background: var(--bg); margin-bottom: 12px; }
-  html.wide header.scrolled { background: var(--bg2); }
+  html.wide .app-header.scrolled { background: var(--bg2); }
 
   /* === Master-detail ===
      Below 1200 .reportgrid is a plain block and the pane stays hidden. */

@@ -4,7 +4,27 @@ All notable changes to LinVisor (formerly Linux Doctor) are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and
 versioning follows [SemVer](https://semver.org/).
 
-## [Unreleased] — LinVisor rebrand
+## [Unreleased]
+
+### Added
+
+- **Structured performance and network telemetry (contract v1):** the report
+  now carries an optional top-level `telemetry` snapshot with CPU utilization
+  (from a valid two-sample `/proc/stat` interval), logical cores, load average,
+  RAM/swap totals, filesystem capacity, disk I/O rates, CPU/memory/I/O PSI
+  pressure, thermal sensors, GPU utilization/VRAM where supported, interfaces
+  with operational state/addresses/RX/TX counters and interval rates, routing
+  tables, DNS configuration and TCP/UDP listening sockets with scope
+  classification. Rates require a valid measured interval, counters resets
+  produce no invented rate, and unsupported/unavailable/permission-denied/stale
+  states are explicit. Telemetry is independent of check outcomes, assessment
+  completeness, scoring and remediation; share HTML/Markdown/support/history
+  outputs redact or omit network identifiers and socket details.
+- **Performance and Network workspaces:** consume the structured telemetry
+  snapshot for metric cards, pressure-stall tables, storage I/O and GPU/thermal
+  details, interface/address/traffic tables, routes, resolver configuration and
+  listening-socket scope classification. Legacy payloads without telemetry keep
+  the existing evidence-derived fallback.
 
 ### Changed
 
@@ -23,6 +43,103 @@ versioning follows [SemVer](https://semver.org/).
   `com.zshadow7x.linvisor`, with the V1 brand assets and app icons.
 - The user systemd timer is now `linvisor.timer`; installing or uninstalling it
   disables and removes the old `linux-doctor.timer` units.
+- **All 55 built-in checks now use the evidence-contract outcome envelope.**
+  Every check publishes `contractVersion`/`detectionVersion` and required /
+  optional source metadata for fingerprints, and returns an explicit
+  `PASS`/`FINDINGS`/`PARTIAL`/`UNAVAILABLE`/`SKIPPED`/`NOT_APPLICABLE` outcome
+  with reason codes. Legacy findings arrays are no longer produced; cached
+  entries store full outcome envelopes while legacy arrays are ignored.
+- **Assessment, score and history are fail-closed.** An authoritative numeric
+  score is emitted only for a COMPLETE + FULL assessment; otherwise it is
+  `WITHHELD`/`UNAVAILABLE` with ordered score reasons. Findings from complete
+  evidence are `VERIFIED`; partial or legacy findings stay `UNVERIFIED`, and
+  remediation text respects that distinction. Comparable-only history deltas
+  never infer improvement from incomplete, subset or missing-identity runs.
+- **Dashboard redesign — 11 workspaces** built on shared semantic tokens:
+  Overview (Mission Control), Security, Infrastructure, Performance, Network,
+  History, Reports, Diagnostics, System, Schedule and Settings. Overview keeps
+  the classic full findings report inside a collapsible disclosure; wide
+  screens (≥1200px) uncap the workbench and open a finding detail pane;
+  narrow layouts collapse to tabs and reflow tables/toolbars.
+- **SIGNATURE visual passes:** stronger brand lockup and custom icon set,
+  bundled Inter + JetBrains Mono subsets (SIL OFL 1.1, licences embedded in the
+  single-file dashboard and `docs/licensing.md`), real data instruments
+  (severity/coverage meters, risk/provenance bars, history comparability,
+  schedule timeline), scoped view-reveal motion with reduced-motion support,
+  and responsive polish verified from 1920×1080 down to 390×844.
+- `docs/checks.md` is generated from the registry and now documents all 55
+  evidence-contract checks with their required/optional sources.
+
+### Fixed
+
+- **Silence is no longer treated as health.** Across the 13 system/storage,
+  13 updates/software and 25 network/security/hardware/data checks, missing
+  tools, unreadable sources, failed probes and partial observations produce
+  explicit `UNAVAILABLE`/`PARTIAL`/`SKIPPED` outcomes (with existing skip
+  findings and reason codes) instead of empty arrays or false “ok” findings.
+  Positive absence (no snap/ostree/fwupd/flatpak/container runtime, no WiFi
+  adapter, no battery/GPU/Bluetooth/SMART device, HDD-only TRIM, image-based
+  `/boot`, container-only policy skips, etc.) is an explicit complete
+  observation.
+- **`suspend`:** `journalctl -g` can exit 1 with only boot separators / “No
+  entries” when a clean system has no matching entries; that is now `PASS`
+  instead of `UNAVAILABLE`, while a real unreadable probe stays `UNAVAILABLE`.
+- **`backup`:** accepts both raw microsecond `LastTriggerUSec` values and
+  formatted systemd timestamps; missing uptime/trigger data stays unknown
+  (`PARTIAL`) rather than producing a false stale/healthy verdict.
+- **`autologin`:** only searches existing display-manager paths and
+  distinguishes “no matches” from real grep errors, so systems without
+  `/etc/gdm` etc. are no longer reported as unreadable.
+- **`smart`:** recognises permission-denied output on stdout as well as stderr,
+  reporting `PARTIAL`/`PERMISSION_DENIED` with `smart/needs-root` on non-root
+  runs instead of `SOURCE_UNREADABLE` or silence.
+- **`boot`:** image-based/atomic systems report `NOT_APPLICABLE` with
+  `NOT_APPLICABLE_ATOMIC` (not a blocking skipped state); missing/unreadable
+  `/boot` evidence reports `SKIPPED`/`UNAVAILABLE`/`PARTIAL` explicitly.
+- **`fds` / `certs` / `ports`:** partial source availability preserves that
+  state (`PARTIAL`/`UNAVAILABLE`) rather than silently returning a clean table;
+  exposed services with an unreadable firewall stay partial and `fds` reports a
+  readable per-process observation alongside an unreadable `file-nr` as partial.
+- **Final integration-gate evidence fixes:** kernel-log checks (`hardware`,
+  `bringup`) now read content from the source that actually passed the
+  readability probe (journalctl or dmesg) and treat content timeouts as
+  unavailable; WiFi, battery, Bluetooth, Secure Boot, Wayland, autologin,
+  audio, backup and container-storage no longer turn failed/timed-out probes
+  or empty/missing output into complete clean/absence claims.
+- **Check cache entries are identity- and context-bound:** `updates`, `snap`,
+  `firmware`, `flatpak` and `packages` cache entries record the check
+  fingerprint (contract/detection/source metadata) and uid/euid + distro
+  profile; version, privilege or distro changes and legacy unbound entries
+  invalidate the cache instead of serving stale evidence.
+- **JSON schema:** `checkDurations` (the dashboard `/api/report` per-check
+  timing entries) is now documented in the schema.
+- **Native desktop validation fixes:** shell header CSS is now scoped to
+  `.app-header` so card `<header>` elements in Reports and History no longer
+  inherit the sticky app-header chrome (which overlapped content in WebKitGTK);
+  the content column is the single `<main>` landmark, non-overview view titles
+  are real `h2` headings, finding code pills inside `<summary>` are non-nested
+  copy spans, diagnostics outcome rows and System copy buttons have
+  label-consistent accessible names, and the desktop Schedule view explains the
+  CLI-only timer instead of claiming a static/unreachable API.
+- **Dashboard long-identifier wrapping** keeps systemd unit names and paths
+  from widening layouts on 360–390px screens; mobile header controls keep
+  36px touch targets; select chevrons use theme tokens instead of an embedded
+  hardcoded colour.
+- **Repo verification scripts repaired:** `scripts/check-contrast.mjs` reads
+  the token file, `scripts/check-dashboard.mjs` opens the collapsed Overview
+  report and checks focus containment in the help modal, and
+  `scripts/screenshot.mjs` discovers the cached Chromium version instead of
+  pinning one.
+
+### Docs
+
+- `docs/dashboard.md` documents the 11 workspaces, evidence/assessment
+  semantics, themes, layout and keyboard/accessibility behavior.
+- `docs/licensing.md` documents the bundled Inter and JetBrains Mono subsets
+  under SIL OFL 1.1; licence texts ship in `src-gui/fonts/` and are embedded
+  inert in the built dashboard.
+- `scripts/check-dashboard.mjs` and `scripts/check-contrast.mjs` pass on the
+  current build; `npm test` covers evidence fixtures for all migrated batches.
 
 ## [0.9.2] - 2026-12-05
 

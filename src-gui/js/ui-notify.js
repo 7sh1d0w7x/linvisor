@@ -21,23 +21,61 @@ function maybeNotify(data) {
 
 const BELL_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.5L4.5 16h15L18 12.5V9a6 6 0 0 0-6-6Zm-2 15a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="fb">🔔</span>';
 
+/* Normalized states for Settings: on | off | denied | unavailable. */
+function notificationSettingsState() {
+  try {
+    if (!("Notification" in window)) return "unavailable";
+    if (Notification.permission === "granted") return "on";
+    if (Notification.permission === "denied") return "denied";
+    return "off";
+  } catch {
+    return "unavailable";
+  }
+}
+
+function syncNotifyButton() {
+  const notifyBtn = $("#notifybtn");
+  if (!notifyBtn) return;
+  const state = notificationSettingsState();
+  if (state === "unavailable") { notifyBtn.style.display = "none"; return; }
+  notifyBtn.style.display = "";
+  const on = state === "on";
+  notifyBtn.innerHTML = '<span class="ico" aria-hidden="true">' + BELL_ICON + "</span>" +
+    (on ? '<span style="font-size:10px;font-weight:800">\u2713</span>' : "");
+  notifyBtn.title = on ? "Desktop notifications are enabled" : "Enable desktop notifications when health degrades";
+  notifyBtn.classList.toggle("on", on);
+  if (typeof settingsSyncFromShell === "function") settingsSyncFromShell();
+}
+
+async function requestNotifications() {
+  const state = notificationSettingsState();
+  if (state === "unavailable") {
+    showToast("Notifications not supported in this browser");
+    return "unavailable";
+  }
+  if (state === "on") {
+    showToast("Notifications already enabled");
+    return "granted";
+  }
+  if (state === "denied") {
+    showToast("Notifications are blocked in browser settings");
+    return "denied";
+  }
+  let perm = "denied";
+  try {
+    perm = await Notification.requestPermission();
+  } catch {
+    perm = "denied";
+  }
+  syncNotifyButton();
+  showToast(perm === "granted" ? "Notifications enabled" : "Notifications not granted");
+  if (perm === "granted" && lastData) maybeNotify(lastData);
+  return perm;
+}
+
 function setupNotifyButton() {
   const notifyBtn = $("#notifybtn");
   if (!notifyBtn) return;
-  const syncNotifyBtn = () => {
-    if (!("Notification" in window)) { notifyBtn.style.display = "none"; return; }
-    notifyBtn.innerHTML = '<span class="ico" aria-hidden="true">' + BELL_ICON + "</span>" +
-      (Notification.permission === "granted" ? '<span style="font-size:10px;font-weight:800">\u2713</span>' : "");
-    notifyBtn.title = Notification.permission === "granted" ? "Desktop notifications are enabled" : "Enable desktop notifications when health degrades";
-    notifyBtn.classList.toggle("on", Notification.permission === "granted");
-  };
-  syncNotifyBtn();
-  notifyBtn.addEventListener("click", async () => {
-    if (!("Notification" in window)) { showToast("Notifications not supported in this browser"); return; }
-    if (Notification.permission === "granted") { showToast("Notifications already enabled"); return; }
-    const perm = await Notification.requestPermission();
-    syncNotifyBtn();
-    showToast(perm === "granted" ? "Notifications enabled" : "Notifications not granted");
-    if (perm === "granted" && lastData) maybeNotify(lastData);
-  });
+  syncNotifyButton();
+  notifyBtn.addEventListener("click", () => { requestNotifications(); });
 }

@@ -4,6 +4,7 @@ import { detectSoftwareRenderer } from "./shared.js";
 
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
+import { checkOutcome } from "./shared.js";
 
 /* The NVIDIA driver is not a package you install on an image-based desktop:
    it is baked into the image, and you switch images by rebasing. Telling a
@@ -26,6 +27,16 @@ export const gpu = defineCheck({
   title: "Graphics / GPU",
   category: "hardware",
   appliesTo: ["desktop", "laptop"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:command -v lspci 2>/dev/null",
+    "cmd:lspci -nn 2>/dev/null | grep -iE 'vga|3d|display'",
+    "cmd:lsmod 2>/dev/null | awk '{print $1}' | grep -iE '^(nvidia|nouveau|amdgpu|i915|xe)$'",
+    "cmd:ls /dev/dri/ 2>/dev/null",
+    "cmd:glxinfo -B 2>/dev/null | grep -i 'renderer string' (software-rendering evidence)",
+  ],
+  optionalSources: ["file:/proc/driver/nvidia/version"],
   async run(ctx) {
     const findings = [];
     const [lspciBin, lspci, lsmod, dri] = await Promise.all([
@@ -47,7 +58,7 @@ export const gpu = defineCheck({
     const amdMod = /\bamdgpu\b/.test(loaded);
     const intelMod = /\bi915\b|\bxe\b/.test(loaded);
 
-    if (!lspciBin.ok) {
+    if (!lspciBin.ok || !lspciBin.stdout.trim()) {
       findings.push(finding({
         severity: "info",
         code: "gpu/skipped",
@@ -57,20 +68,20 @@ export const gpu = defineCheck({
         fix: null,
         confidence: "medium",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
     }
 
     if (!hasNvidia && !hasAmd && !hasIntel && !hasDri) {
       findings.push(finding({
         severity: "info",
         code: "gpu/none",
-        title: "No GPU detected",
-        detail: "No VGA/3D controller was found. This is normal on headless servers or virtual machines.",
+        title: "No supported GPU detected",
+        detail: "No NVIDIA, AMD, or Intel GPU and no /dev/dri device was found. Other GPU vendors or virtual GPUs are not classified by this check.",
         evidence: hardware || "(no output)",
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     // Software rendering is the silent killer: the desktop "works" but is very
@@ -86,7 +97,7 @@ export const gpu = defineCheck({
           severity: "info",
           code: "gpu/nvidia",
           title: "NVIDIA proprietary driver is loaded",
-          detail: "The NVIDIA proprietary driver is active, which is the right setup for gaming and CUDA workloads.",
+          detail: "The NVIDIA kernel driver module is loaded, which is the standard setup for gaming and CUDA workloads.",
           evidence: ver.ok && ver.stdout.trim() ? ver.stdout.trim() : "module: nvidia",
           fix: null,
           confidence: "high",
@@ -106,7 +117,7 @@ export const gpu = defineCheck({
           severity: "medium",
           code: "gpu/nvidia-missing",
           title: "NVIDIA GPU detected but no driver is loaded",
-          detail: "Your system has an NVIDIA card, but neither the proprietary driver nor nouveau is loaded. Graphics will fall back to slow software rendering.",
+          detail: "Your system has an NVIDIA card, but neither the proprietary driver nor nouveau is loaded." + (swRenderer ? ` Graphics are falling back to software rendering (${swRenderer}).` : " The NVIDIA card cannot accelerate graphics until a driver is loaded."),
           evidence: "hardware: " + (hardware || "nvidia") + "\nloaded modules: " + (loaded || "none"),
           fix: nvidiaDriverFix(ctx.dist, "Then reboot."),
           confidence: "high",
@@ -122,8 +133,8 @@ export const gpu = defineCheck({
           severity: "info",
           code: "gpu/amd",
           title: "Graphics driver is working",
-          detail: "Your AMD GPU is using the open-source amdgpu driver (in-kernel, no proprietary module needed).",
-          evidence: "hardware: " + (hardware || "integrated") + "\nmodule: amdgpu (built-in)",
+          detail: "An AMD GPU is present and DRI works without software rendering; the amdgpu driver may be built into the kernel (lsmod lists no module).",
+          evidence: "hardware: " + (hardware || "integrated") + "\nmodule: not listed by lsmod (built-in or non-module driver) · DRI active without software rendering",
           fix: null,
           confidence: "high",
         }));
@@ -132,19 +143,24 @@ export const gpu = defineCheck({
           severity: "medium",
           code: "gpu/amd-missing",
           title: "AMD GPU detected but the amdgpu driver is not loaded",
-          detail: "An AMD card is present but the amdgpu kernel driver is not active. Graphics are falling back to software rendering.",
+          detail: "An AMD GPU is present and the amdgpu kernel module is not listed." + (swRenderer ? ` Graphics are falling back to software rendering (${swRenderer}).` : " GPU acceleration was not confirmed; legacy cards may use the radeon driver instead."),
           evidence: "hardware: " + hardware + (swRenderer ? `\nrenderer: ${swRenderer}` : "\nrenderer: unknown"),
           fix: "Reboot the system; if the problem persists, check your kernel command line for a `nomodeset` option and remove it.",
           confidence: "medium",
         }));
       }
-    } else if ((hasAmd || hasIntel) && (amdMod || intelMod)) {
+    } else if ((hasAmd && amdMod) || (hasIntel && intelMod)) {
+      const driven = [];
+      if (hasAmd && amdMod) driven.push({ vendor: "AMD", driver: "amdgpu" });
+      if (hasIntel && intelMod) driven.push({ vendor: "Intel", driver: "i915/xe" });
+      const who = driven.map((d) => d.vendor).join(" and ");
+      const drivers = driven.map((d) => d.driver).join(" / ");
       findings.push(finding({
         severity: "info",
         code: "gpu/driver",
         title: "Graphics driver is working",
-        detail: `Your ${hasAmd ? "AMD" : "Intel"} GPU is using the standard open-source driver (${amdMod ? "amdgpu" : "i915/xe"}), which is the well-supported default.`,
-        evidence: "hardware: " + (hardware || "integrated") + "\nmodule: " + (amdMod ? "amdgpu" : "i915/xe"),
+        detail: `The ${who} GPU${driven.length > 1 ? "s are" : " is"} using the standard open-source driver (${drivers}), which is the well-supported default.`,
+        evidence: "hardware: " + (hardware || "integrated") + "\nmodule: " + drivers,
         fix: null,
         confidence: "high",
       }));
@@ -155,7 +171,7 @@ export const gpu = defineCheck({
         severity: "medium",
         code: "gpu/software-rendering",
         title: "GPU acceleration is not active (software rendering)",
-        detail: "Graphics are being rendered in software (llvmpipe), not by your GPU. Everything visual will feel slow — video playback, scrolling, games. This usually means the GPU driver is missing or misconfigured.",
+        detail: `Graphics are being rendered in software (${swRenderer}), not by your GPU. Everything visual will feel slow — video playback, scrolling, games. This usually means the GPU driver is missing or misconfigured.`,
         evidence: "renderer: " + swRenderer,
         fix: "Install the correct driver for your GPU (see the other GPU findings), then reboot.",
         confidence: "high",
@@ -164,6 +180,8 @@ export const gpu = defineCheck({
         dedupeKey: "software-rendering",
       }));
     }
-    return findings;
+    return findings.length
+      ? checkOutcome("FINDINGS", { findings, requiredComplete: true })
+      : checkOutcome("PASS", { requiredComplete: true });
   },
 });

@@ -26,6 +26,14 @@ function setupKeyboard() {
     // "/" focuses search (unless the user is already typing somewhere).
     if (e.key === "/" && !typing) {
       e.preventDefault();
+      if (typeof activeView !== "undefined" && activeView === "checks") {
+        $("#diag-search")?.focus();
+        return;
+      }
+      if (typeof activeView !== "undefined" && activeView === "overview") {
+        const full = $("#overview-full-report");
+        if (full) full.open = true;
+      }
       $("#search")?.focus();
       return;
     }
@@ -54,17 +62,20 @@ function setupKeyboard() {
       return;
     }
 
-    // "1..5" jump between app views (not while typing).
-    if ((e.key >= "1" && e.key <= "5") && !typing) {
+    // "1..5" keep the original view shortcuts; 6..9 open the newer workspaces.
+    const shortcuts = ["overview", "history", "checks", "system", "schedule", "security", "infrastructure", "performance", "network"];
+    if ((e.key >= "1" && e.key <= String(shortcuts.length)) && !typing) {
       e.preventDefault();
-      switchView(["overview", "history", "checks", "system", "schedule"][Number(e.key) - 1]);
+      switchView(shortcuts[Number(e.key) - 1]);
       return;
     }
 
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      // Card navigation belongs to Overview — never steal focus from a
-      // hidden report while the user reads History or Checks.
-      if (document.getElementById("view-overview")?.hidden) return;
+      // Card navigation belongs to the full Overview report — never steal
+      // focus while the user reads another view or the report is collapsed.
+      const ovPane = document.getElementById("view-overview");
+      const fullReport = document.getElementById("overview-full-report");
+      if (!ovPane || ovPane.hidden || (fullReport && !fullReport.open)) return;
       const cards = [...document.querySelectorAll("#report .card, #report .crow")];
       if (!cards.length) return;
       let idx = cards.indexOf(document.activeElement);

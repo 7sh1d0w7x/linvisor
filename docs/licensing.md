@@ -51,3 +51,13 @@ long as the licensee complies.
   license.
 - A distributed copy that hides the licence/source, or ships closed, is a **GPL
   violation** and can be enforced (DMCA / legal).
+
+## Bundled third-party fonts (SIL OFL 1.1)
+
+The dashboard embeds subsetted copies of **Inter** (Copyright © 2016 The Inter
+Project Authors) and **JetBrains Mono** (Copyright © 2020 The JetBrains Mono
+Project Authors), both under the **SIL Open Font License, Version 1.1**. The
+licence texts ship in `src-gui/fonts/OFL-Inter.txt` and
+`src-gui/fonts/OFL-JetBrainsMono.txt`, are embedded inert in the built
+`src-gui/index.html` (so standalone `--html` exports keep the notice), and are
+not covered by the GPL terms of the application code.

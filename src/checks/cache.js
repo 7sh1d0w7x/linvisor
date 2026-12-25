@@ -2,6 +2,7 @@
 import { lines, num, fmtBytes } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
+import { checkOutcome, chooseFailureReason } from "./shared.js";
 
 /**
  * User cache and trash bloat.
@@ -34,6 +35,14 @@ export const cache = defineCheck({
   title: "Cache and trash",
   category: "system",
   appliesTo: ["desktop", "laptop"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:du -sb \"$HOME/.cache\" 2>/dev/null | cut -f1",
+    "cmd:du -sb \"$HOME/.local/share/Trash\" 2>/dev/null | cut -f1",
+    "cmd:du -sb \"$HOME/.var/app\"/*/cache 2>/dev/null",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
@@ -57,7 +66,12 @@ export const cache = defineCheck({
     const hasCache = cacheRes.ok && cacheRes.stdout.trim() !== "" && cacheBytes >= 0;
     const hasTrash = trashRes.ok && trashRes.stdout.trim() !== "" && trashBytes >= 0;
 
-    if (!hasCache && !hasTrash && flatpak.length === 0) return findings;
+    if (!hasCache && !hasTrash && flatpak.length === 0) {
+      if (!cacheRes.ok && !trashRes.ok && !flatpakRes.ok) {
+        return checkOutcome("UNAVAILABLE", { reasons: [chooseFailureReason([cacheRes, trashRes, flatpakRes])] });
+      }
+      return checkOutcome("PASS", { requiredComplete: true });
+    }
 
     const cacheEvidence = [];
     if (hasCache) cacheEvidence.push(`~/.cache: ${fmtBytes(cacheBytes)}`);
@@ -102,19 +116,23 @@ export const cache = defineCheck({
 
     if (findings.length === 0 && (hasCache || hasTrash || flatpak.length > 0)) {
       const parts = [];
-      if (hasCache || flatpak.length > 0) parts.push(`cache ${fmtBytes(totalCache)}`);
+      if (hasCache) parts.push(`~/.cache ${fmtBytes(cacheBytes)}`);
+      if (flatpak.length > 0) parts.push(`Flatpak app caches ${fmtBytes(flatpakBytes)}`);
       if (hasTrash) parts.push(`trash ${fmtBytes(trashBytes)}`);
+      const unmeasured = [];
+      if (!hasCache) unmeasured.push("~/.cache");
+      if (!hasTrash) unmeasured.push("trash");
       findings.push(finding({
         severity: "info",
         code: "cache/ok",
         title: "Cache and trash look fine",
-        detail: `User cache and trash are modest (${parts.join(", ")}).`,
+        detail: `Measured user storage is modest (${parts.join(", ")})${unmeasured.length ? `; ${unmeasured.join(" and ")} could not be measured` : ""}.`,
         evidence: parts.join(" · "),
         fix: null,
         confidence: "high",
       }));
     }
 
-    return findings;
+    return checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

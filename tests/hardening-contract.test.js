@@ -64,9 +64,15 @@ test("?view= wins over the remembered view", () => {
 
 test("the wide detail pane escapes every free-text finding field", () => {
   const src = read("src-gui/js/ui-detailpane.js");
-  for (const field of ["f.title", "f.detail", "f.evidence", "f.fix", "f.code"]) {
+  const helpers = read("src-gui/js/evidence-ui.js");
+  for (const field of ["f.title", "f.detail", "f.code"]) {
     assert.ok(src.includes(`esc(${field}`), `${field} must be escaped in the pane`);
   }
+  assert.match(src, /evidenceDisclosureHtml\(f\b/, "pane must render evidence through the escaped helper");
+  assert.match(src, /remediationHtml\(f\b/, "pane must render remediation through the provenance-aware helper");
+  assert.ok(helpers.includes("esc(raw)"), "evidence helper must escape raw evidence");
+  assert.ok(helpers.includes("esc(fix)"), "remediation helper must escape fix text");
+  assert.ok(helpers.includes('esc(f.title || "")'), "remediation helper must escape the ignore title");
   assert.doesNotMatch(src, /["']\s*\+\s*f\.(title|detail|evidence|fix)\s*\+/, "unescaped finding text interpolation");
 });
 

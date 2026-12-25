@@ -1,0 +1,242 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* === LinVisor Design Tokens — official logo-derived identity ===
+   Source of truth: the real SVG/PNG logo assets under src-gui/brand/ and
+   docs/branding/ (no invented logo colors; the SVGs contain no gradients).
+   Every theme maps the same semantic roles to accessible functional variants.
+   Component CSS reads these tokens; it does not hard-code colours. */
+
+:root {
+  color-scheme: dark;
+
+  /* Exact reference swatches extracted from the logo SVGs and raster marks.
+     Light mark: navy, diagnostic blue, scan azure, signal amber, snow.
+     Dark mark:  dark surface, outline, mascot, dark blue, dark azure. */
+  --lv-navy: #08233E;
+  --lv-diagnostic-blue: #006BD1;
+  --lv-scan-azure: #0089EF;
+  --lv-signal-amber: #FFB20B;
+  --lv-snow: #F8FAFC;
+  --lv-dark-surface: #0B1728;
+  --lv-dark-outline: #A8C6E5;
+  --lv-dark-mascot: #41698E;
+  --lv-dark-blue: #55B5FF;
+  --lv-dark-azure: #39ACFF;
+
+  /* === Semantic surface ladder + ink (Dark, default) === */
+  --bg: #080F1C;
+  --bg2: #0B1728;
+  --card: #0F1E33;
+  --card2: #152740;
+  --border: #243A54;
+  --text: #F8FAFC;
+  --muted: #B2C2D6;
+  --muted2: #8499B2;
+  --hover: #14263E;
+  --evidence-bg: #07101C;
+
+  /* === Brand roles (Dark) === */
+  --brand-primary: #55B5FF;
+  --brand-primary-hover: #7DC8FF;
+  --brand-primary-active: #39ACFF;
+  --brand-secondary: #A8C6E5;
+  --brand-accent: #39ACFF;
+  --brand-signal: #FFB20B;
+  --brand-gradient: linear-gradient(135deg, #39ACFF 0%, #55B5FF 100%);
+  --brand-subtle: color-mix(in srgb, var(--brand-primary) 12%, transparent);
+  --brand-border: color-mix(in srgb, var(--brand-primary) 34%, var(--border));
+  --brand-mark-bg: linear-gradient(145deg, color-mix(in srgb, var(--brand-primary) 22%, transparent), color-mix(in srgb, var(--brand-primary) 7%, transparent));
+
+  /* Compatibility names used by the existing component grammar. */
+  --accent: #55B5FF;
+  --accent2: #8BCFFF;
+  --on-accent: #04111F;
+  --on-ok: #042013;
+
+  /* Diagnostic semantics — kept independent from brand identity. */
+  --red: #FF7E88;
+  --yellow: #F2C45E;
+  --green: #53D68C;
+  --blue: #7FD2E6;
+  --purple: #C2A8FF;
+
+  /* Category inks (iconography only; status is always text + ink). */
+  --cat-system: var(--brand-primary);
+  --cat-software: var(--purple);
+  --cat-security: var(--green);
+  --cat-network: var(--blue);
+  --cat-updates: var(--yellow);
+  --cat-hardware: #FFAA6B;
+  --cat-data: #6ED6D0;
+  --cat-other: var(--muted2);
+
+  /* === Depth, surfaces and interaction === */
+  --shadow: 0 1px 2px rgba(0, 0, 0, .38), 0 12px 30px -20px rgba(0, 0, 0, .70);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .28);
+  --shadow-lg: 0 28px 70px -24px rgba(0, 0, 0, .78), 0 3px 10px rgba(0, 0, 0, .34);
+  --shadow-header: 0 10px 30px -24px rgba(0, 0, 0, .75);
+  --shadow-control: 0 4px 14px -10px rgba(0, 0, 0, .55);
+  --header-highlight: inset 0 1px 0 rgba(255, 255, 255, .04);
+  --panel-bg: linear-gradient(180deg, color-mix(in srgb, var(--card) 96%, var(--text) 4%), var(--card));
+  --panel-line: var(--border);
+  --panel-shadow: var(--shadow);
+  --field-bg: var(--bg2);
+  --field-focus: 0 0 0 3px color-mix(in srgb, var(--brand-primary) 22%, transparent);
+  --overlay: rgba(3, 8, 15, .68);
+  --header-bg: color-mix(in srgb, var(--bg2) 88%, transparent);
+  --sidebar-bg: color-mix(in srgb, var(--bg2) 92%, transparent);
+  --footer-bg: color-mix(in srgb, var(--bg2) 92%, transparent);
+  --page-glow: radial-gradient(1100px 520px at 18% -8%, color-mix(in srgb, var(--brand-primary) 8%, transparent), transparent 62%);
+  --selection-bg: color-mix(in srgb, var(--brand-accent) 32%, transparent);
+
+  /* === Geometry, typography and motion === */
+  --radius: 12px;
+  --radius-sm: 9px;
+  --radius-lg: 16px;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --ease: cubic-bezier(.2, .8, .3, 1);
+}
+
+/* === Light theme — refined neutral surfaces, navy ink, dense blue accents === */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #F3F6FA;
+  --bg2: #E9F0F8;
+  --card: #FFFFFF;
+  --card2: #EEF3F9;
+  --border: #D2DDEA;
+  --text: #0F2137;
+  --muted: #475A72;
+  --muted2: #54677E;
+  --hover: #E6EEF8;
+  --evidence-bg: #F5F8FC;
+
+  --brand-primary: #006BD1;
+  --brand-primary-hover: #005BB5;
+  --brand-primary-active: #08233E;
+  --brand-secondary: #08233E;
+  --brand-accent: #0089EF;
+  --brand-signal: #FFB20B;
+  --brand-gradient: linear-gradient(135deg, #006BD1 0%, #08233E 100%);
+  --brand-subtle: color-mix(in srgb, var(--brand-primary) 10%, transparent);
+  --brand-border: color-mix(in srgb, var(--brand-primary) 28%, var(--border));
+  --brand-mark-bg: linear-gradient(145deg, color-mix(in srgb, var(--brand-accent) 16%, transparent), color-mix(in srgb, var(--brand-primary) 7%, transparent));
+
+  --accent: #006BD1;
+  --accent2: #005BB5;
+  --on-accent: #FFFFFF;
+  --on-ok: #FFFFFF;
+
+  --red: #B4232C;
+  --yellow: #7A5200;
+  --green: #0A6B3C;
+  --blue: #0B6478;
+  --purple: #6B3FC4;
+
+  --cat-system: var(--brand-primary);
+  --cat-software: var(--purple);
+  --cat-security: var(--green);
+  --cat-network: var(--blue);
+  --cat-updates: var(--yellow);
+  --cat-hardware: #9A4D00;
+  --cat-data: #0E6E73;
+  --cat-other: var(--muted2);
+
+  --shadow: 0 1px 2px rgba(11, 23, 40, .06), 0 12px 30px -22px rgba(11, 23, 40, .22);
+  --shadow-sm: 0 1px 2px rgba(11, 23, 40, .06);
+  --shadow-lg: 0 28px 70px -26px rgba(11, 23, 40, .24), 0 4px 12px rgba(11, 23, 40, .08);
+  --shadow-header: 0 10px 30px -24px rgba(11, 23, 40, .28);
+  --shadow-control: 0 4px 14px -10px rgba(11, 23, 40, .18);
+  --header-highlight: inset 0 1px 0 rgba(255, 255, 255, .78);
+  --panel-bg: linear-gradient(180deg, var(--card) 0%, color-mix(in srgb, var(--card) 96%, var(--brand-primary) 4%) 100%);
+  --field-bg: var(--card);
+  --field-focus: 0 0 0 3px color-mix(in srgb, var(--brand-primary) 20%, transparent);
+  --overlay: rgba(11, 23, 40, .36);
+  --header-bg: color-mix(in srgb, var(--bg2) 86%, transparent);
+  --sidebar-bg: color-mix(in srgb, var(--bg2) 90%, transparent);
+  --footer-bg: color-mix(in srgb, var(--bg2) 90%, transparent);
+  --page-glow: radial-gradient(1100px 520px at 18% -8%, color-mix(in srgb, var(--brand-accent) 7%, transparent), transparent 62%);
+  --selection-bg: color-mix(in srgb, var(--brand-accent) 24%, transparent);
+}
+
+/* === Terminal theme — restrained blue-black console, brand azure accents === */
+:root[data-theme="terminal"] {
+  color-scheme: dark;
+
+  --bg: #060B12;
+  --bg2: #08101C;
+  --card: #0B1524;
+  --card2: #0F1D31;
+  --border: #1E3550;
+  --text: #DCE8F5;
+  --muted: #9FB4CC;
+  --muted2: #8096B0;
+  --hover: #0E1F34;
+  --evidence-bg: #050A11;
+
+  --brand-primary: #55B5FF;
+  --brand-primary-hover: #7DC8FF;
+  --brand-primary-active: #39ACFF;
+  --brand-secondary: #A8C6E5;
+  --brand-accent: #39ACFF;
+  --brand-signal: #FFB20B;
+  --brand-gradient: linear-gradient(135deg, #39ACFF 0%, #55B5FF 100%);
+  --brand-subtle: color-mix(in srgb, var(--brand-primary) 12%, transparent);
+  --brand-border: color-mix(in srgb, var(--brand-primary) 34%, var(--border));
+  --brand-mark-bg: var(--brand-subtle);
+
+  --accent: #55B5FF;
+  --accent2: #7DC8FF;
+  --on-accent: #03101C;
+  --on-ok: #03150C;
+
+  --red: #F28C8C;
+  --yellow: #E6C46D;
+  --green: #5ED68F;
+  --blue: #82CBDA;
+  --purple: #BEB0EC;
+
+  --cat-system: var(--brand-primary);
+  --cat-software: var(--purple);
+  --cat-security: var(--green);
+  --cat-network: var(--blue);
+  --cat-updates: var(--yellow);
+  --cat-hardware: #F2A56B;
+  --cat-data: #79CFC7;
+  --cat-other: var(--muted2);
+
+  --shadow: none;
+  --shadow-sm: none;
+  --shadow-lg: none;
+  --shadow-header: none;
+  --shadow-control: none;
+  --header-highlight: none;
+  --panel-bg: var(--card);
+  --field-bg: var(--bg2);
+  --field-focus: 0 0 0 2px color-mix(in srgb, var(--brand-primary) 40%, transparent);
+  --overlay: rgba(2, 6, 12, .74);
+  --header-bg: var(--bg2);
+  --sidebar-bg: var(--bg2);
+  --footer-bg: var(--bg2);
+  --page-glow: none;
+  --selection-bg: color-mix(in srgb, var(--brand-accent) 34%, transparent);
+
+  --radius: 4px;
+  --radius-sm: 2px;
+  --radius-lg: 6px;
+  --sans: "JetBrains Mono", ui-monospace, "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas, monospace;
+  --mono: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Print stays readable on paper (UI themes never leak into print). */
+@media print {
+  :root,
+  :root[data-theme] {
+    --print-bg: #FFFFFF;
+    --print-text: #111111;
+    --print-border: #DDDDDD;
+    --print-track: #E5E5E5;
+    --print-navy: #08233E;
+  }
+}

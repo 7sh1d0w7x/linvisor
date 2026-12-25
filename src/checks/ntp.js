@@ -3,6 +3,7 @@ import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { svcCmd } from "../distro.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Time synchronization. A drifting clock silently breaks HTTPS, cron jobs,
@@ -14,6 +15,13 @@ export const ntp = defineCheck({
   id: "ntp",
   title: "Time synchronization",
   category: "network",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:timedatectl show -p NTPSynchronized 2>/dev/null",
+    "cmd:systemctl is-active systemd-timesyncd chronyd ntpd 2>/dev/null || true",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
@@ -28,9 +36,10 @@ export const ntp = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
     }
-    if (!td.ok || td.stdout.trim() === "") return findings;
+    if (!td.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(td)] });
+    if (td.stdout.trim() === "") return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
 
     const synced = /^NTPSynchronized=yes$/im.test(td.stdout);
 
@@ -44,12 +53,13 @@ export const ntp = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     // Not synchronized: is any NTP daemon even running? (is-active with
     // multiple units prints one line per unit; any "active" means one is.)
     const daemon = await ctx.run("systemctl is-active systemd-timesyncd chronyd ntpd 2>/dev/null || true");
+    if (!daemon.ok) return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(daemon)] });
     const daemonActive = daemon.ok && /^active$/m.test(daemon.stdout);
 
     if (!daemonActive) {
@@ -58,7 +68,7 @@ export const ntp = defineCheck({
         code: "ntp/unsynced",
         title: "Clock is not kept in sync",
         detail:
-          "No NTP client (systemd-timesyncd, chronyd, or ntpd) is running, so the clock will drift. A wrong clock breaks HTTPS, cron jobs, and time-based tokens.",
+          "None of the checked NTP units (systemd-timesyncd, chronyd, ntpd) is active, so no supported time-sync daemon was observed running. A wrong clock breaks HTTPS, cron jobs, and time-based tokens.",
         evidence: "no active NTP daemon",
         fix: (ctx.dist?.init || "systemd") === "systemd"
           ? `Enable one: \`${svcCmd(ctx.dist, "enable-now", "systemd-timesyncd")}\` (most systems) or \`${svcCmd(ctx.dist, "enable-now", "chronyd")}\` (Fedora/RHEL).`
@@ -73,10 +83,10 @@ export const ntp = defineCheck({
         detail:
           "An NTP client is active, but the clock has not synchronized yet — it may need a few minutes after boot, or the NTP servers may be unreachable.",
         evidence: td.stdout.trim(),
-        fix: "Check `timedatectl timesync-status` and `timedatectl status`. If it stays unsynchronized, check DNS and that UDP/123 is not blocked.",
+        fix: "Check the active client's status (`timedatectl timesync-status` for systemd-timesyncd, `chronyc tracking` for chrony, `ntpq -p` for ntpd). If it stays unsynchronized, check DNS and that UDP/123 is not blocked.",
         confidence: "medium",
       }));
     }
-    return findings;
+    return checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

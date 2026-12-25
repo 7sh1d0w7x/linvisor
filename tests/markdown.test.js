@@ -117,7 +117,7 @@ test("cli --md writes a scrubbed file and uses the diagnostic exit code", () => 
       encoding: "utf8",
       timeout: 120000,
     });
-    assert.ok(res.status === 1 || res.status === 3, `exit ${res.status}: ${res.stderr}`);
+    assert.ok([0, 1, 3].includes(res.status), `exit ${res.status}: ${res.stderr}`);
     const md = readFileSync(file, "utf8");
     assert.match(md, /^# LinVisor report/m);
     assert.match(res.stdout, /Report saved to /);

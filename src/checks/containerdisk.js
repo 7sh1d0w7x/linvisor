@@ -2,6 +2,7 @@
 import { defineCheck } from "./define.js";
 import { parseSize } from "../utils.js";
 import { finding } from "../findings.js";
+import { checkOutcome, chooseFailureReason, probeFailureReason } from "./shared.js";
 
 /**
  * Container storage: Podman/Docker image storage fills disks silently —
@@ -13,6 +14,15 @@ export const containerdisk = defineCheck({
   id: "containerdisk",
   title: "Container storage",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:command -v podman 2>/dev/null",
+    "cmd:command -v docker 2>/dev/null",
+    "cmd:podman system df 2>/dev/null",
+    "cmd:docker system df 2>/dev/null",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
     const t = ctx.thresholds;
@@ -23,6 +33,11 @@ export const containerdisk = defineCheck({
       ctx.run("podman system df 2>/dev/null"),
       ctx.run("docker system df 2>/dev/null"),
     ]);
+    const failedBinProbe = [podmanBin, dockerBin]
+      .find((r) => r.missing || r.timedOut || r.truncated);
+    if (failedBinProbe) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(failedBinProbe)] });
+    }
 
     const df = podman.ok ? podman : docker.ok ? docker : null;
     const runtime = podman.ok ? "podman" : docker.ok ? "docker" : null;
@@ -42,12 +57,21 @@ export const containerdisk = defineCheck({
         fix: installed ? "Run `podman system df` or `docker system df` manually to see the error." : null,
         confidence: "high",
       }));
-      return findings;
+      if (!installed) {
+        // Positive absence of both container runtimes; nothing to measure.
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
+      }
+      return checkOutcome("UNAVAILABLE", {
+        reasons: [chooseFailureReason([podman, docker].filter((r) => !r.ok))],
+        findings,
+      });
     }
 
     // Parse the images line: "Images   N   N   1.2GB   800MB (66%)"
     const imageLine = df.stdout.split("\n").find((l) => /^\s*images\b/i.test(l));
-    if (!imageLine) return findings;
+    if (!imageLine) {
+      return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
+    }
 
     const parts = imageLine.split(/\s+/);
     // parts: [Images, total, active, size, reclaimable, (pct)]
@@ -70,7 +94,7 @@ export const containerdisk = defineCheck({
         title: `Container image storage is very large (${GB(totalBytes)} GB)`,
         detail: `${runtime} is using ${GB(totalBytes)} GB for images, of which ${GB(reclaimBytes)} GB (${reclaimPct}%) can be reclaimed. Large image caches fill disks and slow down builds.`,
         evidence: imageLine.trim(),
-        fix: `Run \`${runtime} image prune -a\` to remove unused images, or \`${runtime} system prune\` to also remove stopped containers and unused volumes.`,
+        fix: `Run \`${runtime} image prune -a\` to remove unused images, or \`${runtime} system prune -a --volumes\` to also remove stopped containers and unused volumes.`,
         confidence: "high",
       }));
     } else if (totalBytes >= warnGB * 1024 ** 3) {
@@ -95,6 +119,9 @@ export const containerdisk = defineCheck({
       }));
     }
 
-    return findings;
+    if (findings.length > 0) {
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    return checkOutcome("PASS", { requiredComplete: true });
   },
 });

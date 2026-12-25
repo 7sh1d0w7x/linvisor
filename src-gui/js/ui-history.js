@@ -25,24 +25,94 @@ function setStatus(generatedAt) {
   }
 }
 
+function bindHistoryEmptyActions() {
+  const clearBtn = $("#histclear-empty");
+  if (clearBtn) clearBtn.addEventListener("click", async () => {
+    if (!window.confirm("Delete all stored runs? This cannot be undone.")) return;
+    const ok = await clearHistoryApi();
+    showToast(ok ? "History cleared" : "Could not clear history");
+    if (ok) renderTrend(lastReportData ? lastReportData.score : undefined);
+  });
+  const runBtn = $("#hist-empty-run");
+  if (runBtn) runBtn.addEventListener("click", () => { $("#rerun")?.click(); });
+  const retryBtn = $("#histretry");
+  if (retryBtn) retryBtn.addEventListener("click", () => renderTrend(lastReportData ? lastReportData.score : undefined));
+}
+
 async function renderTrend() {
-  if (STATIC_DATA) return;
   const trend = $("#trend");
-  const runs = await fetchHistory();
-  const data = runs.filter((r) => typeof r.score === "number").slice(-12);
+  const emptyEl = $("#history-empty");
   const histEl = $("#history");
   const ledger = $("#runledger");
+  const timelineEl = $("#history-timeline");
+  const clearTimeline = () => {
+    if (!timelineEl) return;
+    timelineEl.innerHTML = "";
+    timelineEl.hidden = true;
+  };
+  if (emptyEl) { emptyEl.hidden = true; emptyEl.innerHTML = ""; }
+  if (STATIC_DATA) {
+    clearTimeline();
+    if (emptyEl) {
+      emptyEl.hidden = false;
+      emptyEl.innerHTML = '<div class="hist-empty hist-state is-unavailable"><div class="hist-state-kicker">Unavailable in static export</div>Static reports do not include stored run history. Open the live dashboard to see the assessment timeline, trend and run ledger.</div>';
+    }
+    return;
+  }
+  const runs = await fetchHistory();
+  const comparableRuns = runs;
+  const rawRuns = (typeof lastHistoryRaw !== "undefined" && Array.isArray(lastHistoryRaw) && lastHistoryRaw.length)
+    ? lastHistoryRaw
+    : runs;
+  const drawTimeline = () => {
+    if (typeof renderHistoryTimeline === "function") renderHistoryTimeline(rawRuns, comparableRuns, lastHistoryMeta);
+  };
+  const data = runs.filter((r) => typeof r.score === "number").slice(-12);
   if (ledger) ledger.innerHTML = "";
   if (data.length < 2) {
     /* First recorded run: a bare hidden section reads as "broken". Explain
        what will grow here instead, using the score we already have. */
     if (data.length === 1 && !STATIC_DATA) {
       histEl.hidden = false;
+      const rawNote = lastHistoryMeta && lastHistoryMeta.rawRuns > 1
+        ? " Only one comparable run found among " + lastHistoryMeta.rawRuns + " stored runs."
+        : "";
       trend.innerHTML =
-        '<div class="hist-empty">Only one run on record so far \u2014 it scored <b>' + data[0].score + "/100</b>." +
-        "Run another check and your health-score trend appears here.</div>";
+        '<div class="hist-empty hist-state is-baseline"><div class="hist-state-kicker">Comparable baseline</div>Only one run on record so far \u2014 it scored <b>' + data[0].score + "/100</b>." +
+        rawNote + " Run another check and your health-score trend appears here (comparable COMPLETE FULL runs only).</div>";
+      drawTimeline();
     } else {
       histEl.hidden = true;
+      if (trend) trend.innerHTML = "";
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        let body;
+        let stateClass = "is-empty";
+        let action = '<button class="toolbtn" id="hist-empty-run" type="button">Run checks</button>';
+        if (lastHistoryMeta && lastHistoryMeta.error) {
+          stateClass = "is-unavailable";
+          body = "History is unavailable right now \u2014 the stored run history could not be loaded. The report itself is unaffected.";
+          action = '<button class="toolbtn" id="histretry" type="button">Retry history</button>';
+        } else if ((lastHistoryMeta && lastHistoryMeta.rawRuns > 0) || rawRuns.length > 0) {
+          stateClass = "is-incompatible";
+          const rawCount = Math.max(rawRuns.length, (lastHistoryMeta && lastHistoryMeta.rawRuns) || 0);
+          body = "No comparable runs yet \u2014 <b>" + rawCount + "</b> stored run" +
+            (rawCount === 1 ? "" : "s") +
+            " were recorded with an older scoring methodology, a subset scope, missing identity or an incomplete assessment. " +
+            "Complete a full authoritative run to start a comparable trend; the stored runs remain visible in the timeline below.";
+          action = '<button class="toolbtn" id="histclear-empty" type="button">Clear history</button>';
+        } else {
+          body = "No run history yet. History is recorded when checks run through the CLI or after pressing Re-run checks.";
+        }
+        const kicker = stateClass === "is-unavailable" ? "History unavailable"
+          : stateClass === "is-incompatible" ? "Incompatible / incomplete history"
+          : "No stored runs";
+        emptyEl.innerHTML = '<div class="hist-empty hist-state ' + stateClass + '"><div class="hist-state-kicker">' +
+          kicker + "</div>" + body +
+          '<div class="hist-empty-actions">' + action + "</div></div>";
+        bindHistoryEmptyActions();
+        drawTimeline();
+      }
     }
     return;
   }
@@ -58,6 +128,7 @@ async function renderTrend() {
   }
 
   trend.innerHTML = '<div class="trend-wrap">' + scoreChart(data) + severityChart(data) + '</div>';
+  drawTimeline();
 
   setTimeout(() => {
     const histData = data;

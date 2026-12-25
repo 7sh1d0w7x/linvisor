@@ -1,36 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { lines, plural, TIMEOUT_MS } from "../utils.js";
-import { readCache, writeCache } from "../cache.js";
+import { readCache, writeCache, cacheOptions } from "../cache.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { envValue } from "../env.js";
+import { checkOutcome, probeFailureReason, chooseFailureReason } from "./shared.js";
 
 const SNAP_CACHE_MS = 30 * 60 * 1000;
 
+function cachedOutcome(ttlMs, ctx) {
+  const cached = readCache("snap", ttlMs, cacheOptions(snap, ctx));
+  return cached && typeof cached === "object" && !Array.isArray(cached) && typeof cached.state === "string"
+    ? cached
+    : null;
+}
+
 /**
  * Snap package health. `snap refresh --list` only lists available refreshes —
- * it never applies them — so it is safe to run read-only. Snap stores keep
- * old revisions for ~90 days; a stale cache therefore means fixes age out.
+ * it never applies them — so it is safe to run read-only.
  */
 
 export const snap = defineCheck({
   id: "snap",
   title: "Snap updates and refresh timer",
   category: "updates",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:command -v snap 2>/dev/null (absence = snap not used)",
+    "cmd:snap refresh --list 2>/dev/null",
+    "cmd:systemctl list-timers snapd.* --no-pager 2>/dev/null",
+  ],
+  optionalSources: [
+    "cmd:snap list 2>/dev/null (fallback when refresh --list fails)",
+  ],
   async run(ctx) {
     const ttlMs = Number(envValue("UPDATES_TTL_MS") || SNAP_CACHE_MS);
     const isTest = process.argv.includes("--test") || process.env.NODE_ENV === "test" || !!process.env.VITEST || !!process.env.NODE_TEST_CONTEXT;
     const useCache = Number.isFinite(ttlMs) && ttlMs > 0 && !isTest;
     if (useCache) {
-      const cached = readCache("snap", ttlMs);
+      const cached = cachedOutcome(ttlMs, ctx);
       if (cached) return cached;
     }
     const findings = [];
 
     const hasSnap = await ctx.run("command -v snap 2>/dev/null");
+    if (hasSnap.missing || hasSnap.timedOut || hasSnap.truncated) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(hasSnap)] });
+    }
     if (!hasSnap.ok) {
-      if (useCache) writeCache("snap", findings);
-      return findings;
+      const outcome = checkOutcome("PASS", { requiredComplete: true });
+      if (useCache) writeCache("snap", outcome, cacheOptions(snap, ctx));
+      return outcome;
     }
 
     const pending = await ctx.run("snap refresh --list 2>/dev/null", { timeoutMs: TIMEOUT_MS.JOURNAL });
@@ -43,13 +64,16 @@ export const snap = defineCheck({
       } else {
         count = lines(pending.stdout).filter((l) => l.trim() !== "" && !/^Name\b/.test(l.trim())).length;
       }
+    } else if (pending.missing || pending.timedOut || pending.truncated) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(pending)] });
     } else {
       // --list needs root on some installs; at least confirm snap is in use,
       // but do not turn an unreadable refresh list into "up to date".
       const any = await ctx.run("snap list 2>/dev/null");
       if (!any.ok || any.stdout.trim() === "") {
-        if (useCache) writeCache("snap", findings);
-        return findings;
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [chooseFailureReason([pending, any])],
+        });
       }
     }
 
@@ -71,19 +95,19 @@ export const snap = defineCheck({
         severity: count > 5 ? "medium" : "info",
         code: "snap/pending",
         title: `${plural(count, "Snap update")} available`,
-        detail: `${count} snap refresh${count === 1 ? " is" : "s are"} waiting. Snaps keep old revisions only ~90 days, so a backlog means security fixes are aging out.`,
+        detail: `${count === 1 ? "1 snap refresh is" : `${count} snap refreshes are`} waiting. Pending refreshes include fixes that are not active until applied.`,
         evidence: `snap refresh --list: ${count} pending`,
         fix: "Apply with `sudo snap refresh`.",
         confidence: "high",
       }));
     }
-    if (!timerActive) {
+    if (timer.ok && !timerActive) {
       findings.push(finding({
         severity: "medium",
         code: "snap/no-timer",
         title: "Snap auto-refresh timer is disabled",
         detail: "Snap is installed but its auto-refresh systemd timer is not active, so snaps will go stale unless you refresh them manually.",
-        evidence: timer.ok ? timer.stdout.trim() : "snapd.refresh.timer not found",
+        evidence: timer.stdout.trim() || "no active snapd refresh/daily timer found",
         fix: "Enable with `sudo systemctl enable --now snapd.refresh.timer`.",
         confidence: "medium",
       }));
@@ -99,7 +123,22 @@ export const snap = defineCheck({
         confidence: "medium",
       }));
     }
-    if (useCache && count !== null) writeCache("snap", findings);
-    return findings;
+
+    let outcome;
+    if (count === null) {
+      outcome = checkOutcome("UNAVAILABLE", {
+        reasons: [probeFailureReason(pending)],
+        findings,
+      });
+    } else if (!timer.ok) {
+      outcome = checkOutcome("PARTIAL", {
+        reasons: ["PARTIAL_EVIDENCE"],
+        findings,
+      });
+    } else {
+      outcome = checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+    if (useCache && count !== null) writeCache("snap", outcome, cacheOptions(snap, ctx));
+    return outcome;
   },
 });

@@ -47,24 +47,47 @@ async function fetchReport({ refresh = false, save = false } = {}) {
   return res.json();
 }
 
+let lastHistoryMeta = { rawRuns: 0, comparableRuns: null, error: false };
+/* Raw stored runs (including incomplete/withheld/incompatible entries) for
+   the History timeline. fetchHistory() keeps returning the comparable score
+   series so existing trend consumers stay unchanged. */
+let lastHistoryRaw = [];
+
+function readHistoryBody(body) {
+  if (Array.isArray(body)) {
+    lastHistoryMeta = { rawRuns: body.length, comparableRuns: body.length, error: false };
+    lastHistoryRaw = body;
+    return body;
+  }
+  const raw = Array.isArray(body && body.runs) ? body.runs : [];
+  const comparable = Array.isArray(body && body.comparableRuns) ? body.comparableRuns : raw;
+  lastHistoryMeta = {
+    rawRuns: raw.length,
+    comparableRuns: Array.isArray(body && body.comparableRuns) ? comparable.length : null,
+    error: false,
+  };
+  lastHistoryRaw = raw;
+  return comparable;
+}
+
 async function fetchHistory() {
-  if (STATIC_DATA) return [];
+  if (STATIC_DATA) {
+    lastHistoryMeta = { rawRuns: 0, comparableRuns: 0, error: false };
+    lastHistoryRaw = [];
+    return [];
+  }
   if (isDesktop()) {
     try {
       const res = await fetch("http://127.0.0.1:17321/history", { cache: "no-store" });
-      if (res.ok) {
-        const body = await res.json();
-        return body.comparableRuns || body.runs || [];
-      }
+      if (res.ok) return readHistoryBody(await res.json());
     } catch {}
   }
   try {
     const res = await fetch("/api/history", { cache: "no-store" });
-    if (res.ok) {
-      const body = await res.json();
-      return body.comparableRuns || body.runs || [];
-    }
+    if (res.ok) return readHistoryBody(await res.json());
   } catch {}
+  lastHistoryMeta = { rawRuns: 0, comparableRuns: null, error: true };
+  lastHistoryRaw = [];
   return [];
 }
 
@@ -83,13 +106,16 @@ async function fetchChecks() {
   return [];
 }
 
-/* check id → category map, fetched once and reused across renders.
-   Fills the shared checksCategoryMap; never throws. */
+/* check id → category map + cached catalog metadata, fetched once and reused
+   across renders. Fills the shared checksCategoryMap/checkCatalog; never throws. */
+let checkCatalog = [];
 async function loadCategoryMap() {
   try {
     const list = await fetchChecks();
-    checksCategoryMap = new Map(list.map((c) => [c.id, c.category || "other"]));
+    checkCatalog = Array.isArray(list) ? list : [];
+    checksCategoryMap = new Map(checkCatalog.map((c) => [c.id, c.category || "other"]));
   } catch {
+    checkCatalog = [];
     checksCategoryMap = new Map();
   }
   return checksCategoryMap;

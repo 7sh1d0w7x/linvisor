@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { lines, run as realRun, TIMEOUT_MS } from "../utils.js";
-import { readCache, writeCache } from "../cache.js";
+import { readCache, writeCache, cacheOptions } from "../cache.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { envValue } from "../env.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * A full depsolve of every installed package — `dnf check` here takes ~15 s of
@@ -27,9 +28,11 @@ function packagesCacheTtl() {
 }
 
 /** Cache only a clean result; writeCache never throws. */
-function remember(findings, ttlMs) {
-  if (ttlMs && findings.every((f) => f.severity === "info")) writeCache("packages", findings);
-  return findings;
+function remember(outcome, ttlMs, ctx) {
+  if (ttlMs && outcome && Array.isArray(outcome.findings) && outcome.findings.every((f) => f.severity === "info")) {
+    writeCache("packages", outcome, cacheOptions(packages, ctx));
+  }
+  return outcome;
 }
 
 /**
@@ -40,6 +43,14 @@ function remember(findings, ttlMs) {
  */
 function cacheTtlFor(ctx) {
   return ctx.run === realRun ? packagesCacheTtl() : 0;
+}
+
+function cachedOutcome(ttlMs, ctx) {
+  if (!ttlMs) return null;
+  const cached = readCache("packages", ttlMs, cacheOptions(packages, ctx));
+  return cached && typeof cached === "object" && !Array.isArray(cached) && typeof cached.state === "string"
+    ? cached
+    : null;
 }
 
 /**
@@ -88,11 +99,23 @@ export const packages = defineCheck({
   id: "packages",
   title: "Package manager health",
   category: "system",
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:rpm --verifydb 2>&1 (immutable/rpm-ostree images)",
+    "cmd:dpkg --audit 2>&1 + apt-get check 2>&1 (Debian/Ubuntu; plus lock and interrupted probes)",
+    "cmd:dnf check 2>&1 (Fedora/RHEL)",
+    "cmd:pacman -Dk 2>&1 (Arch)",
+    "cmd:zypper --non-interactive verify -D 2>&1 (openSUSE)",
+    "cmd:xbps-pkgdb -a 2>&1 (Void)",
+    "cmd:apk fix --simulate 2>&1 (Alpine)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
     const { pkg, family } = ctx.dist || {};
     const ttlMs = cacheTtlFor(ctx);
-    const cached = ttlMs ? readCache("packages", ttlMs) : null;
+    const cached = cachedOutcome(ttlMs, ctx);
 
     // Immutable / atomic systems (Bazzite, Silverblue, bootc): the installed
     // package set is a signed, pre-solved image, and layered packages arrive
@@ -104,7 +127,11 @@ export const packages = defineCheck({
     if (ctx.dist && ctx.dist.imageBased) {
       if (cached) return cached;
       const verify = await ctx.run("rpm --verifydb 2>&1");
-      if (!verify.ok) return findings; // unreadable database: claim nothing
+      if (!verify.ok) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(verify)],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "packages/ok",
@@ -114,7 +141,7 @@ export const packages = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return remember(findings, ttlMs);
+      return remember(checkOutcome("FINDINGS", { findings, requiredComplete: true }), ttlMs, ctx);
     }
 
     // Debian/Ubuntu family
@@ -145,7 +172,7 @@ export const packages = defineCheck({
           fix: "Wait for the other apt process to finish, or if it is stuck, check `ps aux | grep -E 'apt|dpkg'` and close it.",
           confidence: "medium",
         }));
-        return findings;
+        return checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings });
       }
 
       if (cached) return cached;
@@ -183,7 +210,7 @@ export const packages = defineCheck({
           fix: "Fix with `sudo dpkg --configure -a` then `sudo apt --fix-broken install`.",
           confidence: "high",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
 
       if (hasCheckError) {
@@ -196,7 +223,7 @@ export const packages = defineCheck({
           fix: "Fix with `sudo apt --fix-broken install` and `sudo apt update`.",
           confidence: "high",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
 
       // Check for dpkg interrupted flag
@@ -211,23 +238,37 @@ export const packages = defineCheck({
           fix: "Fix with `sudo dpkg --configure -a` then `sudo apt --fix-broken install`.",
           confidence: "high",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
 
       // Healthy — only claim it when we actually saw both data sources, or
       // when apt only refused the lock it cannot take without root. A failed
       // apt-get check with any other error is not a clean package manager.
-      if (!auditUsable || (!aptCheck.ok && !checkNeedsRoot)) return findings;
+      if (!auditUsable) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(dpkgAudit)],
+        });
+      }
+      if (!aptCheck.ok && !checkNeedsRoot) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(aptCheck)],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "packages/ok",
         title: "Package manager is healthy",
-        detail: "No broken packages or locks were found. apt/dpkg is ready for updates.",
+        detail: checkNeedsRoot
+          ? "`dpkg --audit` found no broken packages, but `apt-get check` needs root and was not run; the dependency audit is incomplete."
+          : "No broken packages or locks were found. apt/dpkg is ready for updates.",
         evidence: `dpkg --audit: clean · apt-get check: ${checkNeedsRoot ? "skipped (needs root)" : "ok"}`,
         fix: null,
         confidence: "high",
       }));
-      return remember(findings, ttlMs);
+      const outcome = checkNeedsRoot
+        ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings })
+        : checkOutcome("FINDINGS", { findings, requiredComplete: true });
+      return remember(outcome, ttlMs, ctx);
     }
 
     // Fedora/RHEL family — check dnf. (`rpm -Va` was run here too and its
@@ -255,22 +296,31 @@ export const packages = defineCheck({
           fix: "Check `sudo dnf check` and `sudo dnf distro-sync --assumeno` to see details.",
           confidence: "medium",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
 
       // Only claim health when the check actually ran — or when the reason it
       // did not is missing root, which the evidence then says out loud.
-      if (!dnfCheck.ok && !needsRoot) return findings;
+      if (!dnfCheck.ok && !needsRoot) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(dnfCheck)],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "packages/ok",
         title: "Package manager is healthy",
-        detail: "No package problems were found. dnf/rpm is ready for updates.",
+        detail: needsRoot
+          ? "`dnf check` could not run without root, so no full dependency health claim is made."
+          : "No package problems were found. dnf/rpm is ready for updates.",
         evidence: `dnf check: ${needsRoot ? "skipped (needs root)" : "ok"}`,
         fix: null,
         confidence: "high",
       }));
-      return remember(findings, ttlMs);
+      const outcome = needsRoot
+        ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings })
+        : checkOutcome("FINDINGS", { findings, requiredComplete: true });
+      return remember(outcome, ttlMs, ctx);
     }
 
     // Arch — check pacman DB
@@ -293,15 +343,19 @@ export const packages = defineCheck({
         findings.push(finding({
           severity: "high",
           code: "packages/broken",
-        title: "Pacman database has errors",
-        detail: "`pacman -Dk` reports database errors.",
-        evidence: lines(out).slice(0, 3).join("\n"),
-        fix: "Check `pacman -Dk` and `sudo pacman -Syy` to refresh the database.",
-        confidence: "high",
-      }));
-        return findings;
+          title: "Pacman database has errors",
+          detail: "`pacman -Dk` reports database errors.",
+          evidence: lines(out).slice(0, 3).join("\n"),
+          fix: "Inspect the reported database errors with `pacman -Dk` and repair or reinstall the named packages or restore the local database; `sudo pacman -Syy` only refreshes sync databases and does not repair local errors.",
+          confidence: "high",
+        }));
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
-      if (!pacmanCheck.ok) return findings;
+      if (!pacmanCheck.ok) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(pacmanCheck)],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "packages/ok",
@@ -311,7 +365,7 @@ export const packages = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     // openSUSE — verify installed package dependencies. `-D` is the dry run;
@@ -331,9 +385,13 @@ export const packages = defineCheck({
           fix: "Check `sudo zypper verify` (without -D) to see and fix the details.",
           confidence: "medium",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
-      if (!verify.ok) return findings;
+      if (!verify.ok) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(verify)],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "packages/ok",
@@ -343,7 +401,7 @@ export const packages = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     // Void — xbps package database consistency. Read-only.
@@ -360,9 +418,13 @@ export const packages = defineCheck({
           fix: "Check `xbps-pkgdb -a` and reinstall the affected packages.",
           confidence: "medium",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
-      if (!pkgdb.ok) return findings;
+      if (!pkgdb.ok) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(pkgdb)],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "packages/ok",
@@ -372,7 +434,7 @@ export const packages = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     // Alpine — `apk fix --simulate` is the dry run: it reports what it would
@@ -393,9 +455,13 @@ export const packages = defineCheck({
           fix: "Check `sudo apk fix` to see and repair the details.",
           confidence: "medium",
         }));
-        return findings;
+        return checkOutcome("FINDINGS", { findings, requiredComplete: true });
       }
-      if (!fix.ok) return findings;
+      if (!fix.ok) {
+        return checkOutcome("UNAVAILABLE", {
+          reasons: [probeFailureReason(fix)],
+        });
+      }
       findings.push(finding({
         severity: "info",
         code: "packages/ok",
@@ -405,10 +471,10 @@ export const packages = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
-    // Unknown family — nothing to say
-    return findings;
+    // Unknown family — nothing to say.
+    return checkOutcome("SKIPPED", { reasons: ["POLICY_SKIP"] });
   },
 });

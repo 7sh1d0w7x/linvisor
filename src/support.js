@@ -219,6 +219,69 @@ export function scrubDeep(value, targets = null) {
   return value;
 }
 
+/**
+ * Privacy pass for the structured telemetry block in share/static artifacts.
+ * Mirrors the free-text scrubber's IP redaction but also removes network
+ * identifiers that are not plain IP literals: interface names, routes, DNS
+ * search domains/options, and socket bind endpoints. Numeric health/rate
+ * values and source/status metadata remain useful and are preserved.
+ */
+export function redactTelemetry(telemetry) {
+  if (!telemetry || typeof telemetry !== "object") return telemetry;
+  const out = scrubDeep(JSON.parse(JSON.stringify(telemetry)));
+  out.redacted = true;
+  const net = out.network && typeof out.network === "object" ? out.network : null;
+  if (net) {
+    if (net.interfaces && Array.isArray(net.interfaces.items)) {
+      net.interfaces.items.forEach((item, i) => {
+        if (!item || typeof item !== "object") return;
+        item.name = `<interface-${i + 1}-redacted>`;
+        if (item.addresses && typeof item.addresses === "object") {
+          if (Array.isArray(item.addresses.ipv4)) item.addresses.ipv4 = item.addresses.ipv4.map(() => "<ip-redacted>");
+          if (Array.isArray(item.addresses.ipv6)) item.addresses.ipv6 = item.addresses.ipv6.map(() => "<ip-redacted>");
+        }
+      });
+    }
+    if (net.routes && typeof net.routes === "object") {
+      const redactRoute = (r) => {
+        if (!r || typeof r !== "object") return r;
+        if (r.gateway != null) r.gateway = "<ip-redacted>";
+        if (r.sourceAddress != null) r.sourceAddress = "<ip-redacted>";
+        if (r.interface != null) r.interface = "<interface-redacted>";
+        if (r.destination != null && r.destination !== "default") r.destination = "<route-redacted>";
+        return r;
+      };
+      if (Array.isArray(net.routes.defaultGateways)) net.routes.defaultGateways = net.routes.defaultGateways.map(redactRoute);
+      if (Array.isArray(net.routes.items)) net.routes.items = net.routes.items.map(redactRoute);
+    }
+    if (net.dns && typeof net.dns === "object") {
+      if (Array.isArray(net.dns.servers)) net.dns.servers = net.dns.servers.map(() => "<ip-redacted>");
+      if (Array.isArray(net.dns.searchDomains)) net.dns.searchDomains = net.dns.searchDomains.map(() => "<domain-redacted>");
+      if (net.dns.domain != null) net.dns.domain = "<domain-redacted>";
+      if (Array.isArray(net.dns.options)) net.dns.options = net.dns.options.map(() => "<option-redacted>");
+    }
+    if (net.listening && typeof net.listening === "object") {
+      // Socket rows carry bind addresses, ports and interface bindings. Drop
+      // the rows in share artifacts while preserving aggregate scope counts.
+      if (Array.isArray(net.listening.items)) net.listening.items = [];
+    }
+  }
+  return scrubDeep(out);
+}
+
+/**
+ * Full payload pass for --html (a share-shaped artifact): scrub every string
+ * (IPs, home paths, credentials), replace the hostname, then apply the
+ * telemetry-specific network-identifier redaction. Used by the CLI so tests
+ * can exercise the exact same boundary without writing files.
+ */
+export function scrubReportForShare(payload) {
+  const out = scrubDeep(payload);
+  if (out && out.system && typeof out.system === "object") out.system.hostname = "<hostname-redacted>";
+  if (out && out.telemetry) out.telemetry = redactTelemetry(out.telemetry);
+  return out;
+}
+
 /** Privacy-safe subset of system info — only the already-public distro fields. */
 function safeSystem(system) {
   if (!system) return null;

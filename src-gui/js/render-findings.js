@@ -10,23 +10,16 @@ function durFor(check) {
   } catch {}
   return null;
 }
-function renderCard(f, sev) {
+function renderCard(f, sev, opts = {}) {
   const sevIcon = SEV_ICONS[sev] || "";
-  // Only quiet code + NEW in header — durpill/checkid/lowconf moved to body to reduce chrome
-  const codeBadge = f.code ? '<button class="codepill" data-copy="' + esc(f.code) + '" title="Copy ' + esc(f.code) + ' — type code:' + esc(f.code) + ' in search to filter">' + esc(f.code) + '</button>' : "";
-  // Urgency, not severity: a disk that is full needs a human now, while a
-  // corrected ECC error does not, however alarming the wording. The terminal
-  // has always shown this; the card did not (issue #42).
+  const codeBadge = f.code ? '<span class="codepill" data-copy="' + esc(f.code) + '" title="Copy ' + esc(f.code) + ' — type code:' + esc(f.code) + ' in search to filter">' + esc(f.code) + '</span>' : "";
   const nowBadge = f.urgency === "now" ? '<span class="newbadge" title="needs a human now">NOW</span>' : "";
-  const badges = codeBadge + nowBadge + (f.isNew ? '<span class="newbadge">NEW</span>' : "");
+  const provBadge = provenanceBadge(f);
+  const badges = provBadge + codeBadge + nowBadge + (f.isNew ? '<span class="newbadge">NEW</span>' : "");
   const dur = durFor(f.check);
   const SEV_COST = { high: "15 points", medium: "8 points", info: "info" };
-  // Informational findings render as compact rows (Uptime Kuma / alert-list
-  // pattern): dot + title + code, scannable in a second, full body on open.
-  // The .card class stays so every selector, counter, and keyboard flow that
-  // targets cards keeps working unchanged.
   let html = '<details class="card ' + SEV[sev].cls + (sev === "info" ? " crow" : "") + '" tabindex="0" data-code="' + esc(f.code || "") + '"' +
-    (f.check ? ' data-check="' + esc(f.check) + '"' : "") + ">";
+    (f.check ? ' data-check="' + esc(f.check) + '"' : "") + ' data-provenance="' + esc(findingProvenance(f)) + '">';
   html += '<summary><span class="sevicon" data-sev="' + sev + '" aria-hidden="true" title="' + esc(SEV_NAMES[sev] + " — " + (SEV_COST[sev] || "")) + '">' + sevIcon + '</span><h3>' + esc(f.title) + '</h3>' + badges + '<span class="chev" aria-hidden="true">▸</span></summary>';
   html += '<div class="card-body">';
 
@@ -36,32 +29,21 @@ function renderCard(f, sev) {
     const problem = firstDot > 30 ? f.detail.slice(0, firstDot + 1) : f.detail.split("\n")[0];
     const rest = firstDot > 30 ? f.detail.slice(firstDot + 2) : "";
     html += '<div class="detail"><b>What happened:</b> ' + esc(problem) + '</div>';
-    if (rest) html += '<div class="detail" style="margin-top:8px;color:var(--muted)"><span style="font-weight:600;color:var(--text)">Why it matters:</span> ' + esc(rest) + '</div>';
+    if (rest) html += '<div class="detail" style="margin-top:8px;color:var(--muted)"><span style="font-weight:600;color:var(--text)">More context:</span> ' + esc(rest) + '</div>';
     if (f.confidence === "low") html += '<div style="font-size:11px;color:var(--muted2);margin-top:6px;display:flex;gap:6px;align-items:center"><span style="width:6px;height:6px;border-radius:50%;background:var(--yellow);display:inline-block"></span> Low confidence — may be a false positive</div>';
   }
 
   if (f.evidence) {
-    const evId = "ev-" + (f.id || f.code || Math.random().toString(36).slice(2));
-    const evLines = String(f.evidence).split("\n").length;
-    html += '<details class="ev"><summary>Evidence — how we detected it · ' + evLines + (evLines === 1 ? " line" : " lines") + "</summary>" +
-      '<div class="evidence" id="' + evId + '">' + esc(f.evidence) + '</div>' +
-      '<div style="display:flex; gap:6px; margin:6px 12px 10px; flex-wrap:wrap;">' +
-      '<button class="ev-expand" data-ev="' + evId + '" hidden>Show more</button>' +
-      '<button class="ev-copy" data-evcopy="' + evId + '">Copy evidence</button>' +
-      (dur != null ? '<span class="durpill" style="margin-left:auto" title="Check time">' + dur + 'ms</span>' : '') +
-      '</div></details>';
+    html += evidenceDisclosureHtml(f, {
+      idPrefix: opts.idPrefix || "ev",
+      index: opts.index,
+      dur,
+    });
   } else if (dur != null) {
-    html += '<div style="font-family:var(--mono);font-size:10px;color:var(--muted2);margin-top:2px">' + dur + 'ms</div>';
+    html += '<div style="font-family:var(--mono);font-size:10px;color:var(--muted2);margin-top:2px">' + esc(String(dur)) + 'ms</div>';
   }
 
-  html += '<div class="fix">';
-  html += '<div class="fix-label">Recommended next step</div>';
-  if (f.fix) html += '<div class="fixtext">' + cmdCode(f.fix) + '</div>';
-  else html += '<div class="fixtext" style="color:var(--muted2)">No automated fix — review details above.</div>';
-  html += '<button data-copy="' + esc(f.fix || f.detail || f.title) + '">Copy fix</button>';
-  html += '<button data-ignore="' + esc(f.title) + '" title="Hide this finding in future runs">Dismiss</button>';
-  html += '<a class="reportbtn" href="' + wrongUrl(f) + '" target="_blank" rel="noopener">Report</a>';
-  html += '</div>';
+  html += remediationHtml(f, { ignore: true, report: true });
 
   html += "</div></details>";
   return html;

@@ -111,3 +111,21 @@ test("hasTimers: timer units are a systemd-only concept", () => {
   assert.equal(hasTimers(detectDistro({ ID: "bazzite", ID_LIKE: "fedora" })), true);
   for (const id of ["alpine", "gentoo", "void"]) assert.equal(hasTimers(detectDistro({ ID: id })), false, id);
 });
+
+test("detectDistro: RHEL-compatible family maps to fedora/dnf/systemd (not unknown)", () => {
+  for (const [ID, ID_LIKE] of [
+    ["rhel", "fedora"],
+    ["rocky", "rhel centos fedora"],
+    ["almalinux", "rhel centos fedora"],
+    ["centos", "rhel fedora"],
+  ]) {
+    const dist = detectDistro({ ID, ID_LIKE });
+    assert.equal(dist.family, "fedora", ID);
+    assert.equal(dist.pkg, "dnf", ID);
+    assert.equal(dist.init, "systemd", ID);
+    assert.equal(dist.imageBased, false, ID);
+    assert.equal(pkgInstall(dist, "smartmontools"), "sudo dnf install smartmontools");
+    assert.match(pkgCacheClean(dist), /dnf clean all/);
+    assert.match(svcCmd(dist, "restart", "sshd"), /systemctl restart sshd/);
+  }
+});

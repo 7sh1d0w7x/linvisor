@@ -3,6 +3,7 @@ import { lines, plural, shq } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { pkgInstall, svcCmd } from "../distro.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * TLS certificate expiry: the classic silent outage. ACME automation works
@@ -30,11 +31,21 @@ export const certs = defineCheck({
   title: "TLS certificate expiry",
   category: "security",
   appliesTo: ["server"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:command -v openssl 2>/dev/null",
+    "cmd:for d in /etc/letsencrypt/live/*/cert.pem; ...",
+    "cmd:ss -tlnH 2>/dev/null",
+    "cmd:echo | openssl s_client -connect 127.0.0.1:<port> ... | openssl x509 -noout -enddate 2>/dev/null (when 443/8443 listens)",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
     const warnDays = ctx.thresholds.certWarnDays ?? 30;
     const critDays = ctx.thresholds.certCritDays ?? 7;
     const nowMs = Date.now();
+    let incomplete = false;
 
     const openssl = await ctx.run("command -v openssl 2>/dev/null");
     if (!openssl.ok || !openssl.stdout.trim()) {
@@ -47,7 +58,7 @@ export const certs = defineCheck({
         fix: `Install openssl (${pkgInstall(ctx.dist, { fedora: "openssl", "*": "openssl" })}) and re-run.`,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("UNAVAILABLE", { reasons: ["MISSING_TOOL"], findings });
     }
 
     const found = []; // { name, days }
@@ -57,12 +68,14 @@ export const certs = defineCheck({
     if (live.ok) {
       for (const p of lines(live.stdout)) {
         const end = await ctx.run(`openssl x509 -in ${shq(p)} -noout -enddate 2>/dev/null`);
-        if (!end.ok) continue;
+        if (!end.ok) { incomplete = true; continue; }
         const d = daysLeft(end.stdout, nowMs);
-        if (d === null) continue;
+        if (d === null) { incomplete = true; continue; }
         const name = p.split("/").slice(-2, -1)[0] || p;
         found.push({ name, days: d, where: "certbot" });
       }
+    } else {
+      incomplete = true;
     }
 
     // --- actually-deployed certs on locally-listening TLS ports ---
@@ -81,14 +94,20 @@ export const certs = defineCheck({
           `echo | openssl s_client -connect 127.0.0.1:${shq(String(port))} -servername localhost 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null`,
           { timeoutMs: 5000 }
         );
-        if (!probe.ok) continue;
+        if (!probe.ok) { incomplete = true; continue; }
         const d = daysLeft(probe.stdout, nowMs);
-        if (d === null) continue;
+        if (d === null) { incomplete = true; continue; }
         found.push({ name: `localhost:${port}`, days: d, where: "live" });
       }
+    } else {
+      incomplete = true;
     }
 
-    if (found.length === 0) return findings;
+    if (found.length === 0) {
+      return incomplete
+        ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"] })
+        : checkOutcome("PASS", { requiredComplete: true });
+    }
 
     const expired = found.filter((c) => c.days < 0);
     const critical = found.filter((c) => c.days >= 0 && c.days <= critDays);
@@ -103,7 +122,7 @@ export const certs = defineCheck({
         title: `${plural(bad.length, "TLS certificate")} expiring or expired`,
         detail: `These certificates are expired or expire within ${critDays} days: ${bad.map(fmt).join(", ")}. An expired certificate takes the service behind it offline for every browser and API client — this is a leading cause of "it worked yesterday" outages.`,
         evidence: bad.map((c) => `${c.name}\t${c.days}d\t${c.where}`).join("\n"),
-        fix: `Renew now (\`sudo certbot renew --force-renewal\`), then reload the service serving the cert (\`${svcCmd(ctx.dist, "reload", "nginx")}\` / \`${svcCmd(ctx.dist, "reload", "apache2")}\` / your reverse proxy) so the new cert is actually deployed.`,
+        fix: `For Certbot-managed certificates, renew now with \`sudo certbot renew --force-renewal\`; otherwise use the manager that issued the certificate. Then reload the service serving the cert (\`${svcCmd(ctx.dist, "reload", "nginx")}\` / \`${svcCmd(ctx.dist, "reload", "apache2")}\` / your reverse proxy) so the new cert is actually deployed.`,
         confidence: "high",
       }));
     } else if (expiring.length > 0) {
@@ -111,9 +130,9 @@ export const certs = defineCheck({
         severity: "medium",
         code: "certs/expiring",
         title: `${plural(expiring.length, "TLS certificate")} expiring soon`,
-        detail: `These certificates expire within ${warnDays} days: ${expiring.map(fmt).join(", ")}. Automatic renewal usually handles this — this finding means it hasn't yet, so verify before it becomes urgent.`,
+        detail: `These certificates expire within ${warnDays} days: ${expiring.map(fmt).join(", ")}. They may simply be inside the normal renewal window; verify that automatic renewal is configured and working before it becomes urgent.`,
         evidence: expiring.map((c) => `${c.name}\t${c.days}d\t${c.where}`).join("\n"),
-        fix: "Test renewal without changing anything: `sudo certbot renew --dry-run`. If that fails, fix the reported error (often a DNS or port-80 challenge problem).",
+        fix: "If these are Certbot-managed, test renewal without changing anything: `sudo certbot renew --dry-run`. If that fails, fix the reported error (often a DNS or port-80 challenge problem).",
         confidence: "high",
       }));
     } else {
@@ -121,12 +140,16 @@ export const certs = defineCheck({
         severity: "info",
         code: "certs/ok",
         title: "TLS certificates are healthy",
-        detail: `${plural(found.length, "certificate")} checked, all with more than ${warnDays} days left.`,
+        detail: found.length === 1
+          ? `1 certificate checked, with more than ${warnDays} days left.`
+          : `${found.length} certificates checked, all with more than ${warnDays} days left.`,
         evidence: found.map((c) => `${c.name}\t${c.days}d`).join("\n"),
         fix: null,
         confidence: "high",
       }));
     }
-    return findings;
+    return incomplete
+      ? checkOutcome("PARTIAL", { reasons: ["PARTIAL_EVIDENCE"], findings })
+      : checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });

@@ -39,6 +39,8 @@ function stubCtx(map, osRelease = { id: "ubuntu", id_like: "debian" }) {
 
 // ---------------------------------------------------------------- oom ---------
 
+const findingsOf = (r) => Array.isArray(r) ? r : (r && Array.isArray(r.findings) ? r.findings : []);
+
 test("oom: one kill (two log lines, same pid) is a single medium finding", async () => {
   const ctx = stubCtx({
     "command -v journalctl 2>/dev/null": "/usr/bin/journalctl\n",
@@ -46,7 +48,7 @@ test("oom: one kill (two log lines, same pid) is a single medium finding", async
     "journalctl -k --no-pager -n 500 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-killer|oom_reaper' | tail -n 20": "Out of memory: Killed process 1234 (chrome)\noom_reaper: reaped process 1234 (chrome)\n",
     "dmesg 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-killer' | tail -n 20": "",
   });
-  const findings = await oom.run(ctx);
+  const findings = findingsOf(await oom.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "oom/kills");
   assert.equal(findings[0].severity, "medium", "a single kill must not be a 'pattern'");
@@ -60,7 +62,7 @@ test("oom: two kills (two pids) are high", async () => {
     "journalctl -k --no-pager -n 500 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-killer|oom_reaper' | tail -n 20": "Out of memory: Killed process 1234 (chrome)\nOut of memory: Killed process 5678 (firefox)\n",
     "dmesg 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-killer' | tail -n 20": "",
   });
-  const findings = await oom.run(ctx);
+  const findings = findingsOf(await oom.run(ctx));
   assert.equal(findings[0].severity, "high");
   assert.match(findings[0].title, /2 OOM kill/);
 });
@@ -73,7 +75,7 @@ test("wifi: soft-blocked is medium", async () => {
     "nmcli radio wifi 2>/dev/null; nmcli device status 2>/dev/null | grep -i wifi": "enabled\n",
     "lspci -nn 2>/dev/null | grep -iE 'network|wireless|wlan'": "0b:00.0 Network controller: Intel\n",
   });
-  const findings = await wifi.run(ctx);
+  const findings = findingsOf(await wifi.run(ctx));
   assert.equal(findings[0].code, "wifi/blocked");
   assert.equal(findings[0].severity, "medium");
 });
@@ -84,12 +86,16 @@ test("wifi: disabled in NetworkManager is medium", async () => {
     "nmcli radio wifi 2>/dev/null; nmcli device status 2>/dev/null | grep -i wifi": "disabled\n",
     "lspci -nn 2>/dev/null | grep -iE 'network|wireless|wlan'": "0b:00.0 Network controller: Intel\n",
   });
-  const findings = await wifi.run(ctx);
+  const findings = findingsOf(await wifi.run(ctx));
   assert.equal(findings[0].code, "wifi/disabled");
 });
 
 test("wifi: no adapter at all is informational", async () => {
-  const findings = await wifi.run(stubCtx({}));
+  const findings = findingsOf(await wifi.run(stubCtx({
+    "rfkill list wifi 2>/dev/null; rfkill list wlan 2>/dev/null": "",
+    "nmcli radio wifi 2>/dev/null; nmcli device status 2>/dev/null | grep -i wifi": "",
+    "lspci -nn 2>/dev/null | grep -iE 'network|wireless|wlan'": "",
+  })));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "wifi/no-adapter");
   assert.equal(findings[0].severity, "info");
@@ -100,7 +106,7 @@ test("wifi: no adapter at all is informational", async () => {
 test("orphans: 12 removable apt packages is medium", async () => {
   const remv = Array.from({ length: 12 }, (_, i) => `Remv lib${i} [1.0]`).join("\n") + "\n";
   const ctx = stubCtx({ "apt-get -s autoremove 2>/dev/null": remv });
-  const findings = await orphans.run(ctx);
+  const findings = findingsOf(await orphans.run(ctx));
   assert.equal(findings[0].code, "orphans/many");
   assert.equal(findings[0].severity, "medium");
   assert.match(findings[0].fix, /apt autoremove/);
@@ -108,13 +114,13 @@ test("orphans: 12 removable apt packages is medium", async () => {
 
 test("orphans: none is informational", async () => {
   const ctx = stubCtx({ "apt-get -s autoremove 2>/dev/null": "" });
-  const findings = await orphans.run(ctx);
+  const findings = findingsOf(await orphans.run(ctx));
   assert.equal(findings[0].code, "orphans/none");
 });
 
 test("orphans: a couple of arch orphans is informational", async () => {
   const ctx = stubCtx({ "pacman -Qtdq 2>&1": "libfoo\nlibbar\n" }, { id: "arch" });
-  const findings = await orphans.run(ctx);
+  const findings = findingsOf(await orphans.run(ctx));
   assert.equal(findings[0].code, "orphans/some");
   assert.equal(findings[0].severity, "info");
 });
@@ -140,7 +146,7 @@ const ATOMIC_OS = { id: "bazzite", id_like: "fedora", variant: "kinoite", image_
 
 test("packages: an immutable system verifies the rpmdb and names what it did not run", async () => {
   const ctx = stubCtx({ "rpm --verifydb 2>&1": "" }, ATOMIC_OS);
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "packages/ok");
   assert.equal(findings[0].severity, "info");
@@ -152,7 +158,7 @@ test("packages: an unreadable rpmdb on an immutable system claims nothing", asyn
   // No entry in the stub map means the command failed: the check must stay
   // silent rather than report an intact database it never read.
   const ctx = stubCtx({}, ATOMIC_OS);
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.deepEqual(findings, []);
 });
 
@@ -161,7 +167,7 @@ test("packages: a broken dpkg database is high", async () => {  const ctx = stub
     "apt-get check 2>&1 | head -20": "",
     [LOCK_PROBE]: "",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/broken");
   assert.equal(findings[0].severity, "high");
 });
@@ -172,7 +178,7 @@ test("packages: a held apt lock is medium, and the evidence is the PID alone", a
     "apt-get check 2>&1 | head -20": "",
     [LOCK_PROBE]: "self 77\n4242 5150\n",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/locked");
   assert.equal(findings[0].severity, "medium");
   // The probe prints PIDs only, so a lock path can never reach the evidence as
@@ -188,7 +194,7 @@ test("packages: an unheld lock file is not a lock", async () => {
     "apt-get check 2>&1 | head -20": "",
     [LOCK_PROBE]: "self 77\n/var/lib/dpkg/lock\n/var/lib/apt/lists/lock\n",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/ok");
 });
 
@@ -207,7 +213,7 @@ test("packages: a holder in linvisor's own process group is not a lock (#24)", a
     "apt-get check 2>&1 | head -20": "",
     [LOCK_PROBE]: "self 77\n4242 77\n",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/ok", "the tool must not report itself as a lock holder");
 });
 
@@ -218,7 +224,7 @@ test("packages: a holder whose process group cannot be read is not a lock", asyn
     "apt-get check 2>&1 | head -20": "",
     [LOCK_PROBE]: "self 77\n4242\n",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/ok");
 });
 
@@ -230,7 +236,7 @@ test("packages: an unreadable own process group reports nothing rather than gues
     "apt-get check 2>&1 | head -20": "",
     [LOCK_PROBE]: "self\n4242 5150\n",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/ok");
 });
 
@@ -256,7 +262,7 @@ test("packages: a non-root apt lock refusal is not a broken package", async () =
     "apt-get check 2>&1 | head -20": APT_LOCK_REFUSAL,
     [LOCK_PROBE]: "",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/ok");
   assert.equal(findings[0].severity, "info");
 });
@@ -267,7 +273,7 @@ test("packages: the healthy finding records that apt-get check needed root", asy
     "apt-get check 2>&1 | head -20": APT_LOCK_REFUSAL,
     [LOCK_PROBE]: "",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   // Claiming "apt-get check: ok" would be a lie — it never ran.
   assert.match(findings[0].evidence, /needs root/i);
   assert.doesNotMatch(findings[0].evidence, /apt-get check: ok/);
@@ -281,7 +287,7 @@ test("packages: real unmet dependencies are still high", async () => {
       "E: Unmet dependencies. Try 'apt --fix-broken install' with no packages (or specify a solution).\n",
     [LOCK_PROBE]: "",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/broken");
   assert.equal(findings[0].severity, "high");
 });
@@ -292,7 +298,7 @@ test("packages: a lock refusal does not mask a genuinely broken dpkg database", 
     "apt-get check 2>&1 | head -20": APT_LOCK_REFUSAL,
     [LOCK_PROBE]: "",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/broken");
   assert.equal(findings[0].severity, "high");
 });
@@ -308,7 +314,7 @@ test("packages: pacman reporting no database errors is informational", async () 
       "warning: database file for 'extra' does not exist (use '-Sy' to download)\n" +
       "No database errors have been found!\n",
   }, { id: "arch" });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/ok");
   assert.equal(findings[0].severity, "info");
 });
@@ -317,7 +323,7 @@ test("packages: a real pacman database error is still high", async () => {
   const ctx = stubCtx({
     "pacman -Dk 2>&1": "error: package libfoo: missing 'libbar' dependency\n",
   }, { id: "arch" });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/broken");
   assert.equal(findings[0].severity, "high");
 });
@@ -328,7 +334,7 @@ test("packages: a healthy apt database is informational", async () => {
     "apt-get check 2>&1 | head -20": "",
     [LOCK_PROBE]: "",
   });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/ok");
 });
 
@@ -342,7 +348,7 @@ test("fs: a read-only remount is high", async () => {
     "dmesg 2>/dev/null | grep -iE 'EXT4-fs error|I/O error|buffer I/O error|BTRFS.*(error|critical|failed|corrupt)|XFS.*error|Remounting filesystem read-only' | tail -n 20": "EXT4-fs error (device sda2): remounting filesystem read-only\n",
     "dmesg 2>/dev/null | grep -i 'Remounting filesystem read-only' | tail -n 5": "EXT4-fs (sda2): Remounting filesystem read-only\n",
   });
-  const findings = await fs.run(ctx);
+  const findings = findingsOf(await fs.run(ctx));
   assert.equal(findings[0].code, "fs/readonly-remount");
   assert.equal(findings[0].severity, "high");
 });
@@ -355,7 +361,7 @@ test("fs: a clean kernel log is informational", async () => {
     "dmesg 2>/dev/null | grep -iE 'EXT4-fs error|I/O error|buffer I/O error|BTRFS.*(error|critical|failed|corrupt)|XFS.*error|Remounting filesystem read-only' | tail -n 20": "",
     "dmesg 2>/dev/null | grep -i 'Remounting filesystem read-only' | tail -n 5": "",
   });
-  const findings = await fs.run(ctx);
+  const findings = findingsOf(await fs.run(ctx));
   assert.equal(findings[0].code, "fs/ok");
   assert.equal(findings[0].severity, "info");
 });
@@ -379,7 +385,7 @@ test("fs: the btrfs module load banner is not a filesystem error", async () => {
       return { ok: true, code: 0, stdout: "[    2.446464] Btrfs loaded, zoned=yes, fsverity=yes\n", stderr: "" };
     },
   };
-  const findings = await fs.run(ctx);
+  const findings = findingsOf(await fs.run(ctx));
   assert.equal(findings.length, 1);
   assert.equal(findings[0].code, "fs/ok", "the module load banner must not be read as an error");
   assert.equal(findings[0].severity, "info");
@@ -396,7 +402,7 @@ test("fs: a real btrfs error is still reported as high", async () => {
     "dmesg 2>/dev/null | grep -iE 'EXT4-fs error|I/O error|buffer I/O error|BTRFS.*(error|critical|failed|corrupt)|XFS.*error|Remounting filesystem read-only' | tail -n 20": "",
     "dmesg 2>/dev/null | grep -i 'Remounting filesystem read-only' | tail -n 5": "",
   });
-  const findings = await fs.run(ctx);
+  const findings = findingsOf(await fs.run(ctx));
   assert.equal(findings[0].code, "fs/btrfs-errors");
   assert.equal(findings[0].severity, "high");
   // "critical" and "failed" carry no literal "error" — the corruption case must
@@ -438,7 +444,7 @@ test("cache: a 12 GB user cache is medium", async () => {
     'du -sb "$HOME/.cache" 2>/dev/null | cut -f1': "12000000000\n",
     'du -sb "$HOME/.local/share/Trash" 2>/dev/null | cut -f1': "",
   });
-  const findings = await cache.run(ctx);
+  const findings = findingsOf(await cache.run(ctx));
   assert.equal(findings[0].code, "cache/large");
   assert.equal(findings[0].severity, "medium");
 });
@@ -448,7 +454,7 @@ test("cache: a small cache is silent (no false positive)", async () => {
     'du -sb "$HOME/.cache" 2>/dev/null | cut -f1': "100000000\n",
     'du -sb "$HOME/.local/share/Trash" 2>/dev/null | cut -f1': "",
   });
-  const findings = await cache.run(ctx);
+  const findings = findingsOf(await cache.run(ctx));
   assert.ok(!findings.some((f) => /medium|high/.test(f.severity)), "a 100 MB cache must not alarm");
 });
 
@@ -465,7 +471,7 @@ test("packages: dnf without root is 'skipped (needs root)', not a broken databas
   const ctx = stubCtx({
     "dnf check 2>&1": "filesystem error: cannot create directories: Permission denied [/.local/state]\n",
   }, { id: "fedora", id_like: "fedora" });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.ok(!findings.some((f) => f.code === "packages/broken"), `a permission refusal is not a broken database: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.equal(findings[0].code, "packages/ok");
   assert.match(findings[0].evidence, /skipped \(needs root\)/);
@@ -477,7 +483,7 @@ test("packages: a failed pacman check stays silent instead of claiming health", 
   // tests, so a future edit cannot turn a failure into "database is healthy".
   const ctx = stubCtx({
   }, { id: "arch", id_like: "arch" });
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.deepEqual(findings, []);
 });
 
@@ -488,24 +494,24 @@ test("orphans: a failed apt query is not 'no orphaned packages'", async () => {
   // The pipeline's exit status was grep's, so a locked/failed apt printed
   // nothing and the check called the database tidy. Silence, not a clean bill.
   const ctx = stubCtx({}, { id: "debian", id_like: "debian" });
-  assert.deepEqual(await orphans.run(ctx), []);
+  assert.deepEqual(findingsOf(await orphans.run(ctx)), []);
 });
 
 test("orphans: a failed zypper query is not 'no orphaned packages'", async () => {
   const ctx = stubCtx({}, { id: "opensuse-tumbleweed", id_like: "suse" });
-  assert.deepEqual(await orphans.run(ctx), []);
+  assert.deepEqual(findingsOf(await orphans.run(ctx)), []);
 });
 
 test("orphans: a failed pacman query is not 'no orphaned packages'", async () => {
   // pacman -Qtdq exits 1 both when there are no orphans and on a real failure;
   // the failure is told apart by its stderr, which 2>&1 folds in.
   const ctx = stubCtx({ "pacman -Qtdq 2>&1": "error: could not open database: Success\n" }, { id: "arch", id_like: "arch" });
-  assert.deepEqual(await orphans.run(ctx), []);
+  assert.deepEqual(findingsOf(await orphans.run(ctx)), []);
 });
 
 test("orphans: pacman with no orphans (exit 1, empty) still reports none", async () => {
   const ctx = stubCtx({ "pacman -Qtdq 2>&1": "" }, { id: "arch", id_like: "arch" });
-  const findings = await orphans.run(ctx);
+  const findings = findingsOf(await orphans.run(ctx));
   assert.equal(findings[0].code, "orphans/none", `an empty result is 'none', not silence: ${JSON.stringify(findings.map((f) => f.code))}`);
 });
 
@@ -516,7 +522,7 @@ test("orphans: a failed dnf query is not 'no orphaned packages'", async () => {
   // permission error. "Could not determine" must be silence, not a clean bill.
   const ctx = stubCtx({
   }, { id: "fedora", id_like: "fedora" });
-  const findings = await orphans.run(ctx);
+  const findings = findingsOf(await orphans.run(ctx));
   assert.deepEqual(findings, [], "if neither query ran, say nothing");
 });
 
@@ -528,7 +534,7 @@ test("backup: no systemctl is 'could not check', not 'nothing scheduled'", async
   const ctx = stubCtx({
     'for t in borg restic rclone duplicity timeshift pika-backup backintime deja-dup; do command -v "$t" 2>/dev/null; done': "/usr/bin/restic\n",
   }, { id: "alpine", id_like: "" });
-  const findings = await backup.run(ctx);
+  const findings = findingsOf(await backup.run(ctx));
   assert.equal(findings[0].code, "backup/unknown", `expected 'could not check': ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.ok(!findings.some((f) => f.code === "backup/unscheduled"), "must not claim unscheduled");
 });
@@ -549,7 +555,7 @@ test("cache: Flatpak app caches are measured too, not just ~/.cache", async () =
       "",
     ].join("\n"),
   });
-  const findings = await cache.run(ctx);
+  const findings = findingsOf(await cache.run(ctx));
   const large = findings.find((f) => f.code === "cache/large");
   assert.ok(large, `a 4.4 GB Flatpak cache must not be invisible: ${JSON.stringify(findings.map((f) => f.code))}`);
   assert.match(large.evidence, /Sober/, "name the biggest offender");
@@ -563,7 +569,7 @@ test("cache: Flatpak caches count toward the size thresholds", async () => {
     'du -sb "$HOME/.local/share/Trash" 2>/dev/null | cut -f1': "0\n",
     'du -sb "$HOME/.var/app"/*/cache 2>/dev/null': `${Math.round(6 * 1024 ** 3)}\t/home/u/.var/app/com.example.App/cache\n`,
   });
-  const findings = await cache.run(ctx);
+  const findings = findingsOf(await cache.run(ctx));
   assert.ok(findings.some((f) => f.code === "cache/large"), "1 GB + 6 GB is over the warn threshold");
 });
 
@@ -575,10 +581,10 @@ test("wifi: repeated deauthentications are medium, not a healthy ok", async () =
     [`journalctl -k --since "24 hours ago" --no-pager 2>/dev/null | grep -icE "deauthenticat|disassociat"`]: "8\n",
     [`journalctl -u wpa_supplicant --since "24 hours ago" --no-pager 2>/dev/null | grep -icE "deauthenticat|disassociated|CTRL-EVENT-DISCONNECTED"`]: "4\n",
   });
-  const f = (await wifi.run(ctx))[0];
+  const f = (findingsOf(await wifi.run(ctx)))[0];
   assert.equal(f.code, "wifi/deauth");
   assert.equal(f.severity, "medium");
-  assert.match(f.title, /12 times/);
+  assert.match(f.title, /12 disconnect\/deauth lines/);
   assert.match(f.evidence, /kernel 8, wpa_supplicant 4/);
 });
 
@@ -590,7 +596,7 @@ test("wifi: a couple of deauth lines is not an unstable link", async () => {
     [`journalctl -k --since "24 hours ago" --no-pager 2>/dev/null | grep -icE "deauthenticat|disassociat"`]: "2\n",
     [`journalctl -u wpa_supplicant --since "24 hours ago" --no-pager 2>/dev/null | grep -icE "deauthenticat|disassociated|CTRL-EVENT-DISCONNECTED"`]: "1\n",
   });
-  const f = (await wifi.run(ctx))[0];
+  const f = (findingsOf(await wifi.run(ctx)))[0];
   assert.equal(f.code, "wifi/ok");
 });
 
@@ -600,7 +606,7 @@ test("wifi: no journal means no claim about stability", async () => {
     "nmcli radio wifi 2>/dev/null; nmcli device status 2>/dev/null | grep -i wifi": "enabled\n",
     "lspci -nn 2>/dev/null | grep -iE 'network|wireless|wlan'": "0b:00.0 Network controller: Intel\n",
   });
-  const f = (await wifi.run(ctx))[0];
+  const f = (findingsOf(await wifi.run(ctx)))[0];
   assert.equal(f.code, "wifi/ok", "no journal is not a disconnection");
 });
 
@@ -618,7 +624,7 @@ test("packages: a failed apt-get check does not become 'healthy'", async () => {
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.ok(!findings.some((f) => f.code === "packages/ok"), "an unreadable apt status is not a healthy package manager");
 });
 
@@ -636,7 +642,7 @@ test("packages: dpkg --audit exit 1 with findings is still a broken database", a
       return { ok: false, code: 1, stdout: "", stderr: "" };
     },
   };
-  const findings = await packages.run(ctx);
+  const findings = findingsOf(await packages.run(ctx));
   assert.equal(findings[0].code, "packages/broken");
   assert.equal(findings[0].severity, "high");
 });

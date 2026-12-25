@@ -4,7 +4,7 @@ The desktop app and the dashboard it exports are **one product with two
 faces**: the same single-file frontend (`src-gui/`, built by
 `scripts/build-gui.mjs` into `src-gui/index.html`) serves the Tauri window, the
 `--web` dashboard and the `--html` report. Both faces share every token and
-component below.
+component below, and the same 11 workspaces.
 
 This document describes what the interface is made of and the rules that keep
 it coherent. It is written for whoever touches `src-gui/` next.
@@ -22,217 +22,236 @@ user named when pinning the direction:
 | **JetBrains Toolbox** | the list-of-tools-with-actions model, a dark professional chrome |
 | **GNOME Settings / libadwaita** | the sidebar + rows grammar — what "recognizable as a Linux app" means |
 
-The commitment is the canon, **executed at full fidelity — without irony and
-without smuggled quirk.** No specimen plates, no emission lines, no clever
-reinterpretation of a familiar control. Two earlier candidate directions were
-built, seen rendered, and rejected; they are on record in
-`internal/redesign/` and are not part of this system.
+The product direction after the SIGNATURE passes is **a product with
+personality and visual hierarchy**, not a generic admin dashboard: a strong
+brand lockup, custom iconography, real data instruments, bold display numbers
+where they carry meaning, and honest empty/withheld states. Earlier candidate
+directions live on record under `internal/redesign/`; they are not part of
+this system.
 
-### The two rules that decide most arguments
+### Rules that decide most arguments
 
-1. **One accent with exactly three jobs**: the primary action, the selected
-   row, and focus. Nothing else is accent-coloured.
-2. **Severity is the only other colour on screen.** Red, amber, blue-grey —
-   and only as an ink dot, a bar, or a word. If a new element needs colour and
-   is neither the accent nor a severity, it gets the ink ladder instead.
+1. **The brand accent has a few explicit jobs**: primary action, active
+   navigation, selection/focus and brand chrome. It never stands in for a
+   semantic state.
+2. **Severity, category and provenance are independent inks.** Red, amber,
+   blue, green and purple carry status only when paired with text/shape — never
+   colour alone. Category inks appear on category icons; provenance has its
+   own verified/unverified badges and meters.
+3. **Truth is a design constraint.** Missing values say *Not reported*, never
+   zero; incomplete evidence withholds the score; unverified remediation is
+   labelled as a suggestion, not a fix.
 
 ---
 
 ## 2. Tokens
 
-Defined once in `src-gui/css/base.css`. Every other stylesheet uses the
-variables; a hard-coded colour outside `base.css` is a bug (the only exceptions
-are `print.css`, where paper is always white, and `color-mix()` darkening).
+All colour, surface, geometry, typography and motion tokens live in
+**`src-gui/css/tokens.css`**. Component stylesheets consume the semantic
+variables (or derive shades with `color-mix()` from them); a hard-coded hex/rgb
+outside `tokens.css` is a bug. The only exceptions are `print.css`, where
+paper is always white/navy via `--print-*` tokens, and CSS **mask** data URIs
+whose black stroke is alpha-only and recoloured by `currentColor`.
 
-### Surfaces
+### Brand palette (BRAND-001, logo-derived)
 
-A single neutral ladder, tinted from one hue — no second temperature appears
-anywhere.
+Reference swatches come from the real logo SVGs: `--lv-navy`,
+`--lv-diagnostic-blue`, `--lv-scan-azure`, `--lv-signal-amber`,
+`--lv-snow`, `--lv-dark-surface`, `--lv-dark-outline`, `--lv-dark-mascot`,
+`--lv-dark-blue`, `--lv-dark-azure`. Semantic roles map them per theme:
+`--brand-primary`, `--brand-primary-hover`, `--brand-primary-active`,
+`--brand-secondary`, `--brand-accent`, `--brand-signal`, `--brand-gradient`,
+`--brand-subtle`, `--brand-border`, `--brand-mark-bg`. Brand gradients have no
+invented stops — only reference logo colours.
 
-| Token | Role |
-|---|---|
-| `--bg` | the window |
-| `--bg2` | chrome: headerbar, rail, status bar |
-| `--card` | rows and panels |
-| `--card2` | controls: inputs, segmented tracks, pills |
+### Surfaces and ink
 
-### Ink
+- Surfaces: `--bg` (window), `--bg2` (chrome/rail), `--card`, `--card2`
+  (controls/tracks), `--border`, `--hover`, `--evidence-bg`, `--panel-bg`.
+- Ink: `--text`, `--muted`, `--muted2`.
+- Semantic inks: `--red` (high/error), `--yellow` (medium/partial), `--blue`
+  (info), `--green` (positive/verified), `--purple` (software/NEW), plus
+  category inks `--cat-*` (iconography only).
+- On-fill inks: `--on-accent`, `--on-ok` are per-theme (light theme uses white
+  ink on its darker accent; Dark/Terminal use dark ink on brighter fills).
+  Never hard-code white on a fill.
 
-| Token | Role |
-|---|---|
-| `--text` | primary text |
-| `--muted` | secondary text, row codes |
-| `--muted2` | labels, helper text, status bar |
+### Geometry, typography, motion
 
-### Severity inks
+- Dark/Light: `--radius: 12px`, `--radius-sm: 9px`, `--radius-lg: 16px`.
+  Terminal: `4px / 2px / 6px` with flat `--shadow: none`.
+- Shadows: `--shadow`, `--shadow-sm`, `--shadow-lg`, `--shadow-header`,
+  `--shadow-control`; Terminal disables depth.
+- Type: `--sans` is **Inter** (bundled subset, weights 100–900), `--mono` is
+  **JetBrains Mono** (bundled subset, 100–800). Both are SIL OFL 1.1 and ship
+  inside the single-file dashboard (the full licence texts travel in
+  `<template id="third-party-font-licenses">`). Terminal sets `--sans` to the
+  mono family. `--ease` is the shared easing curve.
 
-`--red` (high), `--yellow` (medium), `--blue` (info), plus `--green` (fixed /
-positive) and `--purple` (the NEW badge). Used for ink dots, progress fills and
-severity words.
-
-### On-fill inks
-
-`--on-accent` and `--on-ok` are the text colours that sit **on** an accent or
-green fill (primary button, toast action, recommended-action button). They are
-per-theme on purpose: white passes on the light theme's darker accent, dark ink
-passes on the dark and terminal themes' brighter ones. Never write `#fff` on a
-fill.
-
-### Geometry
-
-`--radius: 10px` (panels), `--radius-sm: 6px` (rows, controls), `--radius-lg:
-12px` (the command palette). Two values plus one. Shadows are one token, used
-only for popovers.
-
----
-
-## 3. Type
-
-One UI sans (`--sans`) and one mono (`--mono`), the mono reserved for things
-that are *identifiers or counts*: check codes, commands, freshness, versions,
-PIDs, durations. Numbers are `font-variant-numeric: tabular-nums` so columns
-line up. Identifiers shown in a view (kernel, hostname, version, profile,
-desktop) are mono **and copyable in place** — the value is what you paste into
-a bug report.
-
-Scale, in use: `10` labels · `11` meta · `12.5` body/rows · `13.5` app title ·
-`32` the health score. Nothing larger ships in the interface; the size
-hierarchy is carried by weight and colour, not by display type.
+Type scale in use: `10` labels · `11` meta/codes · `12.5` body/rows · `16`
+brand wordmark · `16–18` section headings · `22–29` view titles · `25–36`
+verdict display · `44` peak observability metric · mono for identifiers and
+tabular numbers (`font-variant-numeric: tabular-nums`). The report preview
+masthead uses a serif document face for editorial contrast.
 
 ---
 
-## 4. Components
+## 3. Shell & components
 
-**Headerbar** (48px, full-bleed). App mark, then the window identity as two
-lines — title over a mono `distro · kernel · cores · uptime · version`. Actions
-on the right, one of them primary. A hairline highlight in `inset` gives the
-chrome depth without a shadow.
+**Headerbar** (56px, full-bleed, sticky). Brand lockup: logo tile (38px light/
+dark mark, one visible per theme) + wordmark `LinVisor` with the micro-tagline
+*System health, explained*; below it the one-line system summary (distro ·
+kernel · cores · uptime · version). Actions on the right: 34px icon buttons
+(notifications, theme cycle, help), an **Export** button with download icon +
+animated caret opening a menu with icons (Copy as Markdown, Save as Markdown
+file, Copy raw JSON, Save as PDF), and the primary gradient **Re-run checks**
+button with refresh icon (spins while running). Below 700px the header wraps;
+action buttons keep ≥36px height and the tagline hides.
 
-**Rail** (236px, flush to the window edge, `≥1100px`). Top block is
-**Health**: the score, a progress hairline, the headline, one counts line and
-the freshness footer. Below it, the sections — Views, Why this score, Severity,
-Categories — separated by hairlines, with the active row carrying a 16% accent
-wash. Below 1100px the rail collapses to a segmented view strip and the Health
-block stays at the top of the flow.
+**Rail** (desktop ≥1100px; 218px wide, sticky). Two blocks separated by a
+hairline: **Health** (score or `withheld`, vital-sign pulse trace, headline,
+counts, checks chip, freshness) and **Views** (11 tabs with custom 24px-grid
+icons, active rail + wash). Below 1100px the rail becomes a scrollable tab
+strip above the content; the Health block stays at the top of the flow. The
+status bar is sticky desktop chrome: current view, freshness, the read-only
+promise, shortcut hints and the footer monogram.
 
-**Toolbar** (sticky under the headerbar). A segmented group-by control, severity
-pill filters, a search field, then icon+label buttons. Toolbar icons are drawn
-with **CSS masks** from one 13px single-stroke set (`--ic-rows`, `--ic-checks`,
-`--ic-x`, `--ic-expand`, `--ic-pulse`), so a JS label change ("Expand all" →
-"Collapse all") keeps the icon and the ink follows `currentColor`.
+**View headers** open every non-Overview workspace with consistent hierarchy:
+uppercase brand kicker (e.g. *Security command center*, *Investigation
+console*), 22–25px title, one-line subtitle and a short brand-gradient rail.
+Overview uses its verdict hero as its header instead.
 
-**Rows** are the finding unit — never a card. A row is: severity dot with a
-soft halo · title · quiet mono code / NEW badge · chevron. Hover is a surface
-change; opening reveals detail, evidence and the recommended next step in
-place. Severity is carried by the dot, not a coloured left border.
+**Overview dashboard** is an asymmetric bento (`1.58fr / 1fr`):
+- **Verdict hero** — tone-coloured left rail/glow, plain-language title and
+  evidence sentence, real severity and outcome-coverage meters, and a score
+  tile (`/100` only when authoritative; otherwise WITHHELD + *Not
+  authoritative*) with the primary action.
+- **Priority findings** — an open editorial list with severity icon, title,
+  provenance badge, check/category/severity meta, one-sentence explanation and
+  *Inspect* deep-link into Diagnostics.
+- **System** and **Assessment** context panels — factual rows; assessment
+  shows status/coverage/scope, score reasons, identity/provenance in a
+  disclosure.
+- **Modules** strip (`data-status` per module, severity counts, state badges),
+  **System activity** (checks needing attention + history line) and the
+  collapsible **Full findings report** (classic filter/group toolbar, finding
+  rows/cards, fixed/skipped/errors/diff disclosures).
 
-**Group headings** are sentence case section labels with a hairline underline
-and a count — not boxes.
+**Workspaces**:
+- **Security / Infrastructure** — module outcome hero + assessment banner +
+  horizontal scope/domain strip in the main column, risk card on the right
+  (severity tiles, severity/provenance meters, checks/evidence rows, aligned
+  to the same height via stretch), domain cards with merged outcome headers,
+  and a *Scope & limits* callout footnote.
+- **Performance / Network** — observatory layouts: 6-metric bento with large
+  values (missing metrics muted as *Not reported*), lower diagnostic panels;
+  network summary tiles, route-path instrument, interface cards, DNS/routing/
+  listeners panels and time/WiFi diagnostics.
+- **History** — editorial empty state (baseline/incompatible/unavailable/
+  empty), comparability instrument with segmented bar, comparable-only trend
+  and run cards with assessment metadata; incompatible runs stay visible but
+  never feed deltas.
+- **Reports** — document-style preview card (paper masthead, serif report
+  title, rule, metric row, findings with provenance/evidence) beside the
+  export rail with privacy badges (redacted vs raw).
+- **Diagnostics** — compact toolbar (search, three selects, clear), related
+  workspace links, coverage banner with meter and assessment reasons, two-
+  column Findings + Check outcomes explorer, and a detail pane on wide
+  screens. Selected rows show a brand wash; informational findings collapse
+  behind a disclosure.
+- **System** — Machine Identity passport (large mono hostname, OS line, tags,
+  4 metric tiles) over grouped fact sections (*Read once* vs *Read when
+  something's wrong*) with copyable mono values.
+- **Schedule** — hero instrument with last run / next run / timer state, a
+  last→next cadence rail (no invented progress percentage), idle/non-active
+  state band, and two framed command panels (Manage / Remote delivery) with
+  copyable mono recipes.
+- **Settings** — grouped configuration center with theme swatch pickers
+  (mini-preview from `--lv-*` tokens), density/grouping choices, runtime
+  controls, thresholds, ignored findings, schedule state and environment
+  facts; all existing preference keys/endpoints preserved.
 
-**View header and section rule.** Every view that is not Overview opens the
-same way: a `view-head` — a title and one line of purpose. Sections inside a
-view use the report's own rule: a label, a hairline underneath, a count on
-the right. Never a stack of competing cards.
+**Finding rows/cards** remain the finding unit inside the Full findings report
+and Diagnostics: severity indicator, title, quiet mono code, provenance/NEW/
+FIXED badges, expandable detail/evidence with copy button and run duration,
+and recommended next step with **Copy fix** / **Copy suggestion**,
+**Dismiss** and **Report**. Severity is carried by icon + text + ink, not a
+lone border. **Command palette** (`Ctrl`/`Cmd`+`K`) groups views, actions and
+in-memory findings; ↑↓ move, ↵ runs, Esc closes. **Skeletons** show the shape
+of loading content; **empty states** pair a sentence with a way out.
 
-**The four dedicated surfaces.** History, Checks, System and Schedule each
-carry one idea in the first three seconds:
-
-- **History** — *has the machine held or slipped?* The score, its direction
-  chip and its sparkline are **one instrument**: the trace sits directly under
-  the score (the same shape-from-data language as the rail's vitals pulse, not
-  a hairline floating at the bottom of a column) and takes the column's full
-  width. A flat series is drawn as **one mark per run**, pinned at the score's
-  own height — twelve readings read as twelve readings, not as a stray rule,
-  and the trace carries no second date axis because the run window is printed
-  under the bar chart beside it. Each severity bar is one run; every bar has a
-  full-height transparent hit target, so a six-pixel bar and a tall one are
-  equally pointable, and the run's date leads its tooltip. The run ledger is a
-  table with a header row (`when · score · Δ · findings`), mono timestamps and
-  tabular numbers.
-- **Checks** — *what did it look at, and what is not clean?* The whole
-  registry as a table: a count per category, a sticky `check · result` column
-  rule on desktop (it parks under the headerbar while the registry scrolls),
-  a **fixed result vocabulary** (`clean`, `observation`, `warning`, `needs
-  attention`, `not applicable`, `skipped`, `failed to run`) carrying the
-  severity ink, and a *Problems only* filter that drops the clean rows. A row
-  with findings still deep-links to its card. The column rule is built once,
-  by the view — never by the shared body builder, or a second copy appears
-  wherever else that body is rendered.
-- **System** — *what is this machine?* One list of sections under section
-  rules, grouped by how they are read — *Read once* (identity) vs *Read when
-  something's wrong* (live state) — never four separate cards. Identifiers
-  (version, kernel, hostname, profile, desktop) are mono and copyable in place.
-- **Schedule** — *will it check itself tomorrow?* An instrument row answers
-  **last run · next run · timer state**, with the two times in mono: a reading,
-  not a sentence. "Nothing to do" is the instrument's **own footer band**, the
-  outcome of the three readings above it, rather than a sentence floating in
-  the empty half of the view. The cadence is the caption under the row. The
-  commands are printed as recipes — the same accent-ruled mono slip as
-  *Recommended next step* — so the command is the information, with a copy
-  button beside it rather than a button that hides it; the two command sets sit
-  side by side on desktop so the width is used. Below 560px the three readings
-  become a label/value spec sheet and the outcome band closes it.
-
-
-**Detail pane** (`≥1200px`): the selected row's body pins to the right; below
-1200 the row expands inline. Same content, two presentations.
-
-**Status bar**: current view, freshness, the read-only promise, the keyboard
-map. It is persistent chrome only from 1100px up; below that it is content,
-sitting in the flow with its own gutter rather than flush against the last row
-of a view.
-
-**Command palette** (`Ctrl`/`Cmd`+`K`): views, actions and the findings already
-in memory, grouped and filtered as you type; ↑↓ move, ↵ runs, `Esc` closes.
-
-**Skeletons** on load show the *shape* of the incoming content (bars in the
-rail, rows in the list) rather than a spinner. **Empty states** always pair a
-short sentence with a way out ("Nothing matches “x” · Clear filters").
-
----
-
-## 5. Themes
-
-Dark is the default. `light` and `terminal` re-derive the same tokens — **no
-component CSS is theme-specific**. The terminal theme takes over `--sans` with
-mono, sharpens the radii and flattens the shadows.
+**Responsive and motion:** breakpoints at 1340/1300/1200/1100/900/700px.
+`html.wide` (≥1200px) uncaps the shell and opens the master-detail pane; the
+rail starts at 1100px; ≤700px wraps the header, keeps 36px action targets,
+stacks tables/toolbars and reflows schedule/module cards. View switches fade
+and rise (`.view` `lv-view-in`) and instruments reveal on switch via
+`.view.is-entering` (scoped to view changes, never every poll); hover lifts
+are subtle; all of it is disabled under `prefers-reduced-motion: reduce`.
 
 ---
 
-## 6. Accessibility
+## 4. Themes
 
-- **Contrast is verified, not assumed.** `scripts/check-contrast.mjs` computes the
-  WCAG ratio of every ink/surface pair in all three themes; the current matrix
-  has **0 failures** (body text ≥ 4.5:1, labels and non-text ≥ 3:1, on-fill ink
-  ≥ 4.5:1). Re-run it after any palette change.
-- **Focus** is `:focus-visible` only: a 2px accent outline, offset. Rows use
-  `outline-offset: -2px` so it stays inside the list.
-- **Motion** is short and directional (view switch, score count-up, hover). All
-  of it is disabled under `prefers-reduced-motion`.
-- **Keyboard**: `/` search · `Ctrl K` palette · `↑↓` navigate rows · `Enter`
-  open · `1`–`5` views · `Esc` close/clear · `?` help.
+Tokens define `dark` (`:root`), `light` (`:root[data-theme="light"]`) and
+`terminal` (`:root[data-theme="terminal"]`). The header button cycles
+light → dark → terminal → auto (auto follows system light/dark). Components
+consume tokens; small theme-specific polarity/geometry overrides are allowed
+where tokens cannot express them (e.g. terminal's flat surfaces, mono
+fallback text, print tokens), but there are no separate layouts or hard-coded
+theme palettes. Light uses refined white surfaces with navy ink and ~2× darker
+semantic inks; Terminal is a restrained blue-black console with flat shadows
+and sharp radii.
 
 ---
 
-## 7. Do / Don't
+## 5. Accessibility
+
+- **Contrast is verified, not assumed.** `scripts/check-contrast.mjs` reads
+  `src-gui/css/tokens.css`, computes WCAG ratios for body/muted/status/on-fill
+  pairs in all three themes and currently reports **0 failures** (body ≥4.5:1,
+  labels/non-text ≥3:1, on-fill ≥4.5:1). Re-run after any palette change.
+- **Focus** uses `:focus-visible` with a 2px accent outline and offset; rows
+  inside scroll areas keep it visible.
+- **Motion** honours `prefers-reduced-motion`: view animation, instrument
+  reveal, hover transforms, theme icon rotation and rerun spin are disabled.
+- **Keyboard:** `1`–`9` (Overview, History, Diagnostics, System, Schedule,
+  Security, Infrastructure, Performance, Network) · `Ctrl/Cmd K` palette ·
+  `/` search (opens the full report on Overview) · `↑/↓` findings in the full
+  report · `Enter`/`Space` open (wide: select detail pane) · `?` help · `Esc`
+  close/clear · `F11` fullscreen in the desktop app. Roving tabindex on the
+  view tabs; aria-selected/tab roles; menus expose `aria-expanded` and restore
+  focus on Escape.
+- **Status is never colour-only:** severity/provenance/outcome always carry a
+  text label and shape/icon. Live regions announce status and toasts.
+- **Icons:** inline SVG (24px grid, 1.8 stroke, `currentColor`, `aria-hidden`)
+  with emoji `.fb` fallbacks behind the `.no-svg` probe for SVG-less
+  environments. No fragile glyph icons.
+
+---
+
+## 6. Do / Don't
 
 | Do | Don't |
 |---|---|
-| Use the token ladders | Hard-code a hex outside `base.css` |
-| Carry severity in a dot/ink | Give a card a red left border |
-| Let one accent do three jobs | Introduce a second accent for "variety" |
-| Use `text-transform` for labels only | Shout a sentence in uppercase |
+| Use the token ladders in `tokens.css` | Hard-code a hex/rgb outside `tokens.css` |
+| Derive shades with `color-mix()` from tokens | Add a palette in component CSS |
+| Carry severity in icon + text + ink | Make colour the only signal |
+| Keep `Not reported` / `WITHHELD` honest | Invent zeroes, scores or metrics |
 | Pair an empty state with an action | Leave a dead end |
-| Keep toolbars icon **and** label | Ship icon-only buttons without a tooltip/aria-label |
+| Keep keyboard/focus/aria contracts | Ship icon-only controls without labels |
+| Use motion scoped to state changes | Replay animations on every poll |
 
 ---
 
-## 8. Provenance
+## 7. Provenance
 
-- Source: `src-gui/css/*.css`, `src-gui/js/*.js`; the markup lives in
-  `scripts/build-gui.mjs`. Build with `npm run build:gui`.
-- Screenshots shipped in `docs/screenshots/` are regenerated from the real
-  dashboard (`node scripts/screenshot.mjs`) — never hand-edited.
-- The direction, the rejected candidates and the review page live under
-  `internal/redesign/` (local only, not shipped).
+- Source: `src-gui/css/*.css`, `src-gui/js/*.js`, markup template in
+  `scripts/build-gui.mjs`; fonts and licence texts in `src-gui/fonts/`; build
+  with `npm run build:gui`.
+- Screenshots in `docs/screenshots/` are regenerated from the real dashboard
+  (`node scripts/screenshot.mjs`, which discovers the cached Chromium version)
+  — never hand-edited.
+- The direction, rejected candidates and review pages live under
+  `internal/redesign/` (local only, not shipped). Working reports for the
+  evidence-contract batches and visual passes live beside the workspace.
 - Development is AI-assisted; see `README.md`.

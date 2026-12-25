@@ -11,35 +11,111 @@
    result column reads the same everywhere in the product. */
 const MX_STATE = {
   high: "needs attention", medium: "warning", info: "observation",
-  ok: "clean", na: "not applicable", skip: "skipped", err: "failed to run",
+  pass: "passed", findings: "findings", partial: "partial evidence",
+  unavailable: "unavailable", unknown: "unknown outcome",
+  invalid: "invalid result", timeout: "timed out", error: "failed to run",
+  skipped: "skipped", na: "not applicable", aborted: "aborted",
 };
-const MX_CLS = { high: "high", medium: "medium", info: "info", ok: "ok", na: "na", skip: "na", err: "err" };
+const MX_CLS = {
+  high: "high", medium: "medium", info: "info", pass: "ok",
+  findings: "findings", partial: "partial", unavailable: "unavailable",
+  unknown: "unknown", invalid: "err", timeout: "err", error: "err",
+  skipped: "na", na: "na", aborted: "na",
+};
 
-/* Build the matrix once, returned in parts: the view frames it with its own
-   header and column rule, the modal keeps the "All checks" heading. */
+/* Build the matrix from checkOutcomes when present; fall back to legacy
+   findings/checkErrors only for old payloads, and never call an absent
+   outcome "clean". Profile/atomic applicability is preserved explicitly. */
 function checksMatrixBody(data, checks, opts) {
   const problemsOnly = !!(opts && opts.problemsOnly);
   const findingsByCheck = new Map();
+  const addFinding = (checkId, f) => {
+    if (!checkId) return;
+    if (!findingsByCheck.has(checkId)) findingsByCheck.set(checkId, []);
+    findingsByCheck.get(checkId).push(f);
+  };
   for (const f of data.findings || []) {
-    if (!findingsByCheck.has(f.check)) findingsByCheck.set(f.check, []);
-    findingsByCheck.get(f.check).push(f);
+    if (!f) continue;
+    if (Array.isArray(f.children) && f.children.length > 0) {
+      for (const child of f.children) addFinding(child && child.check, child);
+      if (!f.children.some((child) => child && child.check === f.check)) addFinding(f.check, f);
+    } else {
+      addFinding(f.check, f);
+    }
   }
   const errors = new Map((data.checkErrors || []).map((e) => [e.check, e.error]));
   const atomic = new Set((data.skippedChecks || []).map((s) => s.id));
+  const outcomes = checkOutcomeMap(data);
 
   const SEV_RANK = { high: 0, medium: 1, info: 2 };
   const dot = (cls) => '<span class="sev-dot ' + cls + '"></span>';
+  const reasonWhy = (outcome) => {
+    const codes = (outcome && Array.isArray(outcome.reasons) ? outcome.reasons : [])
+      .map((r) => (typeof r === "string" ? r : r && r.code)).filter(Boolean);
+    return [...new Set(codes)].map((code) => outcomeReasonLabel(code)).join("; ");
+  };
+  const findingStatus = (fs, goto = true) => {
+    fs.sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9));
+    const sev = fs[0] && fs[0].severity && (fs[0].severity in MX_STATE) ? fs[0].severity : "info";
+    return {
+      rank: 1, key: sev, icon: dot(sev), label: MX_STATE[sev],
+      why: fs.length > 1 ? fs.length + " findings" : "", goto, problem: true, hasFindings: true,
+    };
+  };
   function statusOf(c) {
-    if (errors.has(c.id)) return { rank: 0, key: "err", icon: dot("err"), why: esc(errors.get(c.id) || "failed to run") };
-    const fs = findingsByCheck.get(c.id) || [];
-    if (fs.length) {
-      fs.sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9));
-      const sev = fs[0].severity;
-      return { rank: 1, key: sev, icon: dot(sev), why: fs.length > 1 ? fs.length + " findings" : "", goto: true };
+    if (errors.has(c.id)) {
+      return { rank: 0, key: "error", icon: dot("err"), label: MX_STATE.error, why: errors.get(c.id) || "failed to run", problem: true, summary: "error" };
     }
-    if (!c.appliesHere) return { rank: 3, key: "na", icon: dot("na"), why: "runs on: " + (c.appliesTo || []).join(", ") };
-    if (c.skipOnAtomic || atomic.has(c.id)) return { rank: 3, key: "skip", icon: dot("atomic"), why: c.atomicReason || "skipped on immutable/atomic systems" };
-    return { rank: 2, key: "ok", icon: dot("ok"), why: "" };
+    const outcome = outcomes.get(c.id);
+    const fs = findingsByCheck.get(c.id) || [];
+    if (outcome) {
+      const state = outcome.state;
+      if (state === "PASS") {
+        return { rank: 2, key: "pass", icon: dot("pass"), label: MX_STATE.pass, why: outcome.evidenceComplete === true ? "" : "completeness not confirmed", problem: outcome.evidenceComplete !== true, summary: "pass" };
+      }
+      if (state === "FINDINGS") {
+        if (fs.length > 0) return { ...findingStatus(fs), summary: "findings" };
+        return { rank: 1, key: "findings", icon: dot("info"), label: MX_STATE.findings, why: "outcome reports findings", problem: true, summary: "findings" };
+      }
+      if (state === "PARTIAL") {
+        return { rank: 1, key: "partial", icon: dot("atomic"), label: MX_STATE.partial, why: reasonWhy(outcome), goto: fs.length > 0, problem: true, hasFindings: fs.length > 0, summary: "partial" };
+      }
+      if (state === "UNAVAILABLE") {
+        return { rank: 1, key: "unavailable", icon: dot("err"), label: MX_STATE.unavailable, why: reasonWhy(outcome), goto: fs.length > 0, problem: true, hasFindings: fs.length > 0, summary: "unavailable" };
+      }
+      if (state === "INVALID_RESULT") {
+        return { rank: 0, key: "invalid", icon: dot("err"), label: MX_STATE.invalid, why: reasonWhy(outcome), goto: fs.length > 0, problem: true, summary: "invalid" };
+      }
+      if (state === "ERROR") {
+        return { rank: 0, key: "error", icon: dot("err"), label: MX_STATE.error, why: reasonWhy(outcome), goto: fs.length > 0, problem: true, summary: "error" };
+      }
+      if (state === "TIMEOUT") {
+        return { rank: 0, key: "timeout", icon: dot("err"), label: MX_STATE.timeout, why: reasonWhy(outcome), problem: true, summary: "timeout" };
+      }
+      if (state === "ABORTED") {
+        return { rank: 0, key: "aborted", icon: dot("err"), label: MX_STATE.aborted, why: reasonWhy(outcome), problem: true, summary: "aborted" };
+      }
+      if (state === "UNKNOWN") {
+        return { rank: 1, key: "unknown", icon: dot("atomic"), label: MX_STATE.unknown, why: reasonWhy(outcome), goto: fs.length > 0, problem: true, hasFindings: fs.length > 0, summary: "unknown" };
+      }
+      if (state === "SKIPPED") {
+        return { rank: 3, key: "skipped", icon: dot("atomic"), label: MX_STATE.skipped, why: reasonWhy(outcome), problem: false, summary: "skipped" };
+      }
+      if (state === "NOT_APPLICABLE") {
+        let detail = reasonWhy(outcome);
+        const applies = Array.isArray(c.appliesTo) ? c.appliesTo.join(", ") : "";
+        if (applies && !/runs on/.test(detail)) detail += (detail ? " · " : "") + "runs on: " + applies;
+        return { rank: 3, key: "na", icon: dot("na"), label: MX_STATE.na, why: detail, problem: false, summary: "na" };
+      }
+    }
+    if (!c.appliesHere) {
+      return { rank: 3, key: "na", icon: dot("na"), label: MX_STATE.na, why: "runs on: " + (c.appliesTo || []).join(", "), problem: false, summary: "na" };
+    }
+    if (c.skipOnAtomic || atomic.has(c.id)) {
+      return { rank: 3, key: "skipped", icon: dot("atomic"), label: MX_STATE.skipped, why: c.atomicReason || "skipped on immutable/atomic systems", problem: false, summary: "skipped" };
+    }
+    if (fs.length > 0) return { ...findingStatus(fs), summary: "findings" };
+    return { rank: 1, key: "unknown", icon: dot("atomic"), label: MX_STATE.unknown, why: "outcome unavailable in legacy payload", problem: true, summary: "unknown" };
   }
 
   const cats = new Map();
@@ -49,25 +125,24 @@ function checksMatrixBody(data, checks, opts) {
     cats.get(cat).push(c);
   }
 
-  // Stats are computed over the whole registry, so the summary never changes
-  // shape when the "problems only" filter is on.
   const all = new Map();
-  let problemCount = 0, errorCount = 0, cleanCount = 0, naCount = 0;
+  const counts = { findings: 0, pass: 0, partial: 0, unavailable: 0, unknown: 0, invalid: 0, error: 0, timeout: 0, aborted: 0, skipped: 0, na: 0 };
+  let problemCount = 0;
   for (const [cat, list] of cats) {
     const rows = list.map((c) => ({ c, s: statusOf(c) }))
       .sort((a, b) => a.s.rank - b.s.rank || a.c.id.localeCompare(b.c.id));
     for (const { s } of rows) {
-      if (s.rank === 1) problemCount++;
-      else if (s.rank === 0) errorCount++;
-      else if (s.rank === 2) cleanCount++;
-      else naCount++;
+      if (s.hasFindings) counts.findings++;
+      if (s.problem) problemCount++;
+      const key = s.summary || (s.key === "high" || s.key === "medium" || s.key === "info" ? "findings" : s.key);
+      if (key !== "findings" && key in counts) counts[key]++;
     }
     all.set(cat, rows);
   }
 
   let body = "";
   for (const cat of CATEGORY_ORDER) {
-    const rows = (all.get(cat) || []).filter((r) => !problemsOnly || r.s.rank <= 1);
+    const rows = (all.get(cat) || []).filter((r) => !problemsOnly || r.s.problem);
     if (!rows.length) continue;
     body += '<div class="mx-cat">' + catIcon(cat, 12) + " " + esc(CATEGORY_LABELS[cat] || cat) +
       '<span class="mx-cat-n">' + rows.length + "</span></div>";
@@ -75,24 +150,33 @@ function checksMatrixBody(data, checks, opts) {
       const gotoAttr = s.goto
         ? ' data-goto-code="' + esc(((findingsByCheck.get(c.id) || [])[0] || {}).code || "") + '" data-goto-check="' + esc(c.id) + '" tabindex="0" role="button" aria-label="Show ' + esc(c.id) + ' finding"'
         : "";
-      const why = s.why ? '<span class="mx-why" title="' + esc(s.why) + '">' + s.why + "</span>" : "";
-      const cls = MX_CLS[s.key];
+      const why = s.why ? '<span class="mx-why" title="' + esc(s.why) + '">' + esc(s.why) + "</span>" : "";
+      const cls = MX_CLS[s.key] || "unknown";
       body += '<div class="mx-row' + (s.goto ? " link" : "") + '"' + gotoAttr + ">" +
         '<span class="mx-st" aria-hidden="true">' + s.icon + '</span>' +
         '<span class="mx-id">' + esc(c.id) + '</span>' +
         '<span class="mx-title">' + esc(c.title) + '</span>' +
-        '<span class="mx-res ' + cls + '"><span class="mx-state ' + cls + '">' + MX_STATE[s.key] + "</span>" + why + "</span></div>";
+        '<span class="mx-res ' + cls + '"><span class="mx-state ' + cls + '">' + esc(s.label) + "</span>" + why + "</span></div>";
     }
   }
 
   const total = checks.length;
-  const summary = total + " registered \u00b7 " +
-    problemCount + " with findings \u00b7 " +
-    cleanCount + " clean \u00b7 " +
-    (errorCount ? errorCount + " failed to run \u00b7 " : "") +
-    naCount + " not applicable here" +
-    (STATIC_DATA ? " \u00b7 static report: live check list unavailable" : "");
-  return { body, summary, problems: problemCount + errorCount };
+  const summaryBits = [
+    total + " registered",
+    counts.findings + " with findings",
+    counts.pass + " passed",
+  ];
+  if (counts.error) summaryBits.push(counts.error + " failed to run");
+  if (counts.partial) summaryBits.push(counts.partial + " partial evidence");
+  if (counts.unavailable) summaryBits.push(counts.unavailable + " unavailable");
+  if (counts.unknown) summaryBits.push(counts.unknown + " unknown");
+  if (counts.invalid) summaryBits.push(counts.invalid + " invalid result");
+  if (counts.timeout) summaryBits.push(counts.timeout + " timed out");
+  if (counts.aborted) summaryBits.push(counts.aborted + " aborted");
+  if (counts.skipped) summaryBits.push(counts.skipped + " skipped");
+  summaryBits.push(counts.na + " not applicable here");
+  if (STATIC_DATA) summaryBits.push("static report: live check list unavailable");
+  return { body, summary: summaryBits.join(" \u00b7 "), problems: problemCount, counts };
 }
 
 function checksMatrixHtml(data, checks, opts) {
@@ -185,7 +269,7 @@ function paintChecksView() {
   const checks = lastChecks || [];
   const m = checksMatrixBody(data, checks, { problemsOnly: checksProblemsOnly });
   const empty = checksProblemsOnly && m.problems === 0
-    ? '<div class="mx-none">Nothing needs attention — every check came back clean.</div>'
+    ? '<div class="mx-none">No findings or incomplete diagnostics need attention.</div>'
     : "";
   box.innerHTML =
     '<div class="mx-tools">' +

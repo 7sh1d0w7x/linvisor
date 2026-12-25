@@ -8,7 +8,7 @@ function renderSidebar(data, counts) {
   sidebar.hidden = false;
 
   renderBreakdownBars(data);
-  renderSeverityNav(counts);
+  renderSeverityNav(counts, data);
   renderCategoryNav(findings);
 }
 
@@ -21,6 +21,11 @@ function renderBreakdownBars(data) {
   const rows = (data.scoreBreakdown || []).filter((b) => b.penalty > 0)
     .sort((a, b) => b.penalty - a.penalty);
   if (!rows.length) {
+    if (!authoritativeScore(data)) {
+      const label = data.scoreStatus ? String(data.scoreStatus).toLowerCase() : "unavailable";
+      el.innerHTML = '<div class="bd-clean withheld">Score ' + esc(label) + ' \u2014 no penalty breakdown</div>';
+      return;
+    }
     el.innerHTML = '<div class="bd-clean">\u2713 No score penalties</div>';
     return;
   }
@@ -41,17 +46,22 @@ function renderBreakdownBars(data) {
     (rows.length > TOP ? '<div class="bd-more">+' + (rows.length - TOP) + " more</div>" : "");
 }
 
-function renderSeverityNav(counts) {
+function renderSeverityNav(counts, data) {
   const el = $("#sb-sevnav");
   if (!el) return;
-  el.innerHTML = SEV_ORDER.map((sev) => {
+  const html = SEV_ORDER.map((sev) => {
     const n = counts[sev] || 0;
     if (!n) return "";
     return '<button class="sb-item ' + sev + (activeFilter === sev ? " active" : "") + '" data-nav-sev="' + sev + '">' +
       '<span class="sevicon" data-sev="' + sev + '" aria-hidden="true">' + (SEV_ICONS[sev] || "") + '</span>' +
       '<span class="sb-label">' + SEV_NAMES[sev] + '</span>' +
       '<span class="sb-count">' + n + "</span></button>";
-  }).join("") || '<div class="bd-clean" style="font-size:11.5px;">Nothing needs attention</div>';
+  }).join("");
+  if (html) { el.innerHTML = html; return; }
+  const complete = !!(data && data.assessment && data.assessment.status === "COMPLETE");
+  const auth = complete && data.scoreStatus === "AUTHORITATIVE";
+  el.innerHTML = '<div class="bd-clean' + (auth ? "" : " withheld") + '" style="font-size:11.5px;">' +
+    (auth ? "No findings in this assessment" : "No findings listed \u2014 assessment not complete") + "</div>";
 }
 
 function renderCategoryNav(findings) {
@@ -128,6 +138,8 @@ function setupSidebar() {
 }
 
 function scrollToGroup(type, key) {
+  const full = $("#overview-full-report");
+  if (full) full.open = true;
   const g = document.querySelector('#report .group[data-type="' + type + '"][data-key="' + key.replace(/"/g, '\\"') + '"]');
   if (!g) return;
   g.setAttribute("open", "");

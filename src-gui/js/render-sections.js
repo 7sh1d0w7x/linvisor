@@ -4,45 +4,79 @@ function firstSentence(text) {
   return String(text || "").split(/(?<=\.)\s/)[0].trim();
 }
 
+function securityPostureModel(data) {
+  const findings = securityPostureFindings((data && data.findings) || []);
+  const outcomeMap = checkOutcomeMap(data || {});
+  const present = SECURITY_POSTURE_CHECKS.filter((id) => outcomeMap.has(id));
+  const checks = present.map((id) => ({ id, outcome: outcomeMap.get(id) }));
+  const counts = { high: 0, medium: 0, info: 0 };
+  for (const f of findings) if (f && f.severity in counts) counts[f.severity] += 1;
+  const firewallUnknown = findings.some((f) => f && f.code === "security/firewall-unknown");
+  const incomplete = checks.filter((c) => c.outcome && (
+    MODULE_INCOMPLETE_STATES.has(c.outcome.state) ||
+    ((c.outcome.state === "PASS" || c.outcome.state === "FINDINGS") && c.outcome.evidenceComplete !== true)
+  ));
+  const skipped = checks.filter((c) => c.outcome && (c.outcome.state === "SKIPPED" || c.outcome.state === "NOT_APPLICABLE"));
+  const completeChecks = checks.filter((c) => c.outcome && (c.outcome.state === "PASS" || c.outcome.state === "FINDINGS") && c.outcome.evidenceComplete === true);
+  const missingOutcomes = findings.some((f) => f && !outcomeMap.has(f.check));
+  const complete = checks.length > 0 && completeChecks.length === checks.length;
+  const hasAttention = counts.high > 0 || counts.medium > 0;
+  const hasIncomplete = firewallUnknown || incomplete.length > 0 || missingOutcomes || skipped.length > 0 || !complete;
+  return { findings, counts, checks, present, incomplete, skipped, firewallUnknown, missingOutcomes, complete, hasAttention, hasIncomplete };
+}
+
 function renderSecurityPosture(data) {
   const el = $("#security-posture");
   if (!el) return;
-  const sec = securityPostureFindings(data.findings || []);
-  if (!sec.length) { el.hidden = true; el.innerHTML = ""; syncNotices(); return; }
-  const counts = { high: 0, medium: 0, info: 0 };
-  for (const f of sec) counts[f.severity] = (counts[f.severity] || 0) + 1;
-  // Only visually compete if high-severity security issue is present
-  const hasHigh = counts.high > 0;
-  const hasMedium = counts.medium > 0;
-  if (!hasHigh && !hasMedium) {
-    // Quiet informational: one subtle line inside the shared notices row.
-    el.hidden = false;
-    el.className = "security-posture";
-    el.innerHTML =
-      '<div class="sp-icon" aria-hidden="true" style="opacity:.5">' + catIcon("security", 16) + '</div>' +
-      '<span class="sp-text">' + sec.length + ' security observations — no action needed</span>' +
-      '<button data-spjump>View</button>';
-  } else {
-    const tone = hasHigh ? "high" : "warn";
-    el.hidden = false;
-    el.className = "security-posture " + tone;
-    const label = hasHigh ? counts.high + " high" : hasMedium ? counts.medium + " warning" + (counts.medium > 1 ? "s" : "") : "";
-    el.innerHTML =
-      '<div class="sp-icon" aria-hidden="true">' + catIcon("security", 18) + '</div>' +
-      '<span class="sp-text"><b>Security posture</b> · ' +
-      esc(label + (counts.info ? " · " + counts.info + " info" : "") + ' — firewall, SSH, login & boot') + '</span>' +
-      '<button data-spjump>Review security</button>';
+  const model = securityPostureModel(data || {});
+  // Never infer a clean posture from a missing/empty findings list. Only
+  // hide when the payload contains no security checks and no security findings.
+  if (model.present.length === 0 && model.findings.length === 0) {
+    el.hidden = true;
+    el.innerHTML = "";
+    syncNotices();
+    return;
   }
+  const { counts } = model;
+  const high = counts.high > 0;
+  const warning = counts.medium > 0 || model.firewallUnknown || model.hasIncomplete;
+  el.hidden = false;
+  el.className = "security-posture" + (high ? " high" : warning ? " warn" : "");
+  let text;
+  if (high || counts.medium > 0) {
+    const sev = high ? counts.high + " high" : counts.medium + " warning" + (counts.medium > 1 ? "s" : "");
+    const infoBit = counts.info ? " · " + counts.info + " info" : "";
+    const incompleteBit = model.hasIncomplete && !model.complete ? " · evidence incomplete/unavailable" : "";
+    text = "<b>Security posture</b> · " + esc(sev + infoBit + incompleteBit + " — SSH, firewall, login & boot");
+  } else if (model.firewallUnknown) {
+    text = "<b>Security posture</b> · firewall status could not be determined — review outcomes";
+  } else if (model.incomplete.length > 0 || model.missingOutcomes) {
+    text = "<b>Security posture</b> · evidence incomplete or unavailable — review outcomes";
+  } else if (model.skipped.length > 0 || !model.complete) {
+    text = "<b>Security posture</b> · some checks were skipped or not applied — review outcomes";
+  } else if (model.findings.length > 0) {
+    text = "<b>Security posture</b> · complete evidence · " + model.findings.length +
+      " informational observation" + (model.findings.length === 1 ? "" : "s") + " — no high/medium findings";
+  } else {
+    text = "<b>Security posture</b> · checks passed with complete evidence";
+  }
+  const action = high || warning ? "Review security" : "View security";
+  el.innerHTML =
+    '<div class="sp-icon" aria-hidden="true">' + catIcon("security", high ? 18 : 16) + "</div>" +
+    '<span class="sp-text">' + text + "</span>" +
+    '<button data-spjump>' + action + "</button>";
   syncNotices();
   el.querySelector("[data-spjump]")?.addEventListener("click", () => {
-    activeFilter = "all";
-    document.querySelectorAll(".fpill").forEach((b) => b.classList.toggle("active", b.dataset.sev === "all"));
-    setGroupBy("category");
-    requestAnimationFrame(() => {
-      applyFilters();
-      scrollToGroup("cat", "security");
-    });
+    switchView("security");
   }, { once: true });
+}
+
+function renderAssessmentBanner(data) {
+  const el = $("#assessment-banner");
+  if (!el) return;
+  const html = assessmentBannerHtml(data, { hideComplete: true });
+  el.innerHTML = html;
+  el.hidden = !html;
 }
 
 function renderNextStep(data) {
@@ -53,35 +87,34 @@ function renderNextStep(data) {
     || [...(data.findings || [])].sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9)).find((f) => f.fix);
   if (!pick || !pick.fix) { el.hidden = true; syncNoticeGrid(); return; }
 
-  // Find the full finding for evidence/detail
-  const full = (data.findings || []).find((f) => f.code === pick.code) || pick;
-  const detail = full.detail || pick.detail || "";
-  // "Why it matters" must add context, never echo: it shows everything
-  // AFTER the first sentence (What happened already prints the full text).
-  // Single-sentence details hide the section instead of repeating line one.
+  const full = (data.findings || []).find((f) => (pick.check ? f.check === pick.check : true) && f.code === pick.code) || null;
+  const target = full || pick;
+  const verified = isVerifiedFinding(target);
+  const detail = target.detail || pick.detail || "";
   const whyText = String(detail).split(/(?<=\.)\s/).slice(1).join(" ").trim();
-  const evidence = full.evidence || "";
-  const code = pick.code || full.code || "";
-  const sev = pick.severity || full.severity || "medium";
+  const evidence = target.evidence || "";
+  const code = pick.code || target.code || "";
+  const sev = pick.severity || target.severity || "medium";
   const sevLabel = sev === "high" ? "High priority" : sev === "medium" ? "Recommended" : "Informational";
 
   el.hidden = false;
   el.innerHTML =
-    '<div class="nh-header"><span class="nh-icon">START HERE</span><span class="nh-kicker">Most urgent · ' + esc(sevLabel) + '</span><span style="margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--muted2)">' + esc(code) + '</span></div>' +
+    '<div class="nh-header"><span class="nh-icon">START HERE</span><span class="nh-kicker">Most urgent · ' + esc(sevLabel) +
+    " · " + (verified ? "VERIFIED" : "UNVERIFIED") + '</span><span style="margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--muted2)">' + esc(code) + "</span></div>" +
     '<div class="nh-body">' +
-      '<div class="nh-title">' + esc(pick.title) + '</div>' +
-      (code ? '<div style="font-family:var(--mono);font-size:11px;color:var(--muted2);margin-top:4px">' + esc(code) + '</div>' : '') +
-      '<div class="nh-section"><div class="nh-section-label">What happened</div><div class="nh-hint">' + esc(detail || "An issue was detected that needs attention.") + '</div></div>' +
-      (evidence ? '<div class="nh-section"><div class="nh-section-label">Evidence</div><div style="font-family:var(--mono);font-size:11px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;overflow:auto;max-height:120px;white-space:pre-wrap;color:var(--muted)">' + esc(String(evidence).split("\n").slice(0,5).join("\n")) + '</div></div>' : '') +
-      (whyText ? '<div class="nh-section"><div class="nh-section-label">Why it matters</div><div class="nh-hint">' + esc(whyText) + '</div></div>' : '') +
-      '<div class="nh-section"><div class="nh-section-label">Recommended next step</div><div class="nh-hint">' + cmdCode(firstSentence(pick.fix).slice(0, 160)) + '</div></div>' +
+      '<div class="nh-title">' + esc(target.title || pick.title) + " " + provenanceBadge(target) + "</div>" +
+      (code ? '<div style="font-family:var(--mono);font-size:11px;color:var(--muted2);margin-top:4px">' + esc(code) + "</div>" : "") +
+      '<div class="nh-section"><div class="nh-section-label">What happened</div><div class="nh-hint">' + esc(detail || "An issue was detected that needs attention.") + "</div></div>" +
+      (evidence ? '<div class="nh-section"><div class="nh-section-label">Evidence</div><div style="font-family:var(--mono);font-size:11px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;overflow:auto;max-height:120px;white-space:pre-wrap;color:var(--muted)">' + esc(String(evidence).split("\n").slice(0, 5).join("\n")) + "</div></div>" : "") +
+      (whyText ? '<div class="nh-section"><div class="nh-section-label">More context</div><div class="nh-hint">' + esc(whyText) + "</div></div>" : "") +
+      '<div class="nh-section"><div class="nh-section-label">' + (verified ? "Recommended next step" : "Suggested next step — evidence unverified") + '</div><div class="nh-hint">' + cmdCode(firstSentence(target.fix || pick.fix).slice(0, 160)) + "</div></div>" +
       '<div class="nh-actions">' +
-        // Primary: actually inspect — jumps to the finding card (delegated handler)
-        (code ? '<button data-nhjump="' + esc(code) + '" style="background:var(--green);border-color:var(--green);color:var(--on-ok)">Inspect details</button>' : '') +
-        // Secondary: single copy path via the delegated [data-nhcopy] handler in init.js
-        '<button data-nhcopy="' + esc(pick.fix) + '" style="background:var(--card);border:1px solid var(--border);color:var(--text)">Copy fix</button>' +
-      '</div>' +
-    '</div>';
+        (code ? '<button data-nhjump="' + esc(code) + '" style="background:var(--green);border-color:var(--green);color:var(--on-ok)">Inspect details</button>' : "") +
+        (verified
+          ? '<button data-nhcopy="' + esc(target.fix || pick.fix) + '" style="background:var(--green);border-color:var(--green);color:var(--on-ok)">Copy fix</button>'
+          : '<button class="nh-copy-unverified" data-nhcopy="' + esc(target.fix || pick.fix) + '" style="background:var(--card);border:1px solid var(--border);color:var(--muted)">Copy suggestion</button>') +
+      "</div>" +
+    "</div>";
   syncNoticeGrid();
 }
 

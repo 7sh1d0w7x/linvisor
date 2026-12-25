@@ -32,6 +32,15 @@ test("readCache returns null when the entry is stale", () => {
   assert.equal(readCache("stale", 60000), null);
 });
 
+test("readCache rejects an entry timestamped in the future", () => {
+  writeCache("future", [{ severity: "info", title: "future" }]);
+  const file = cacheFile("future");
+  const data = JSON.parse(readFileSync(file, "utf8"));
+  data.at = new Date(Date.now() + 3600_000).toISOString();
+  writeFileSync(file, JSON.stringify(data));
+  assert.equal(readCache("future", 60000), null);
+});
+
 test("readCache returns null for a corrupt file", () => {
   writeFileSync(cacheFile("corrupt"), "not json");
   assert.equal(readCache("corrupt", 60000), null);

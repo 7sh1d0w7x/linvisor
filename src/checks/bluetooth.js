@@ -3,6 +3,7 @@ import { lines } from "../utils.js";
 import { defineCheck } from "./define.js";
 import { finding } from "../findings.js";
 import { svcCmd, svcLogs } from "../distro.js";
+import { checkOutcome, probeFailureReason } from "./shared.js";
 
 /**
  * Checks Bluetooth health: whether any controller exists, whether the
@@ -18,6 +19,15 @@ export const bluetooth = defineCheck({
   title: "Bluetooth",
   category: "hardware",
   appliesTo: ["desktop", "laptop"],
+  contractVersion: 1,
+  detectionVersion: 1,
+  requiredSources: [
+    "cmd:ls /sys/class/bluetooth 2>/dev/null",
+    "cmd:test -d /sys/class/bluetooth 2>/dev/null && echo present || echo absent (fallback when the listing probe fails)",
+    "cmd:systemctl is-failed bluetooth 2>/dev/null",
+    "cmd:pgrep -x bluetoothd 2>/dev/null",
+  ],
+  optionalSources: [],
   async run(ctx) {
     const findings = [];
 
@@ -27,7 +37,27 @@ export const bluetooth = defineCheck({
       ctx.run("pgrep -x bluetoothd 2>/dev/null"),
     ]);
 
-    const ctrls = lines(controllers.stdout);
+    if (controllers.missing || controllers.timedOut || controllers.truncated) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(controllers)] });
+    }
+    let ctrls = lines(controllers.stdout);
+    if (!controllers.ok) {
+      // ls returned empty because it failed (missing path, permission, ...).
+      // Only a confirmed absent /sys/class/bluetooth is positive absence;
+      // an existing-but-unreadable directory is incomplete evidence.
+      const dir = await ctx.run("test -d /sys/class/bluetooth 2>/dev/null && echo present || echo absent");
+      if (dir.timedOut || dir.truncated || dir.missing) {
+        return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(dir)] });
+      }
+      const state = dir.ok ? dir.stdout.trim() : "";
+      if (state === "present") {
+        return checkOutcome("UNAVAILABLE", { reasons: ["SOURCE_UNREADABLE"] });
+      }
+      if (state !== "absent") {
+        return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(controllers)] });
+      }
+      ctrls = [];
+    }
 
     if (ctrls.length === 0) {
       findings.push(finding({
@@ -39,7 +69,14 @@ export const bluetooth = defineCheck({
         fix: null,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
+    }
+
+    if (isFailed.timedOut || isFailed.truncated) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(isFailed)] });
+    }
+    if (daemon.timedOut || daemon.truncated) {
+      return checkOutcome("UNAVAILABLE", { reasons: [probeFailureReason(daemon)] });
     }
 
     if (isFailed.ok && isFailed.stdout.trim() === "failed") {
@@ -52,7 +89,7 @@ export const bluetooth = defineCheck({
         fix: `See why it failed with \`${svcCmd(ctx.dist, "status", "bluetooth")}\` and \`${svcLogs(ctx.dist, "bluetooth")}\`, then fix the cause and restart it with \`${svcCmd(ctx.dist, "restart", "bluetooth")}\`.`,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     if (!(daemon.ok && daemon.stdout.trim() !== "")) {
@@ -65,18 +102,18 @@ export const bluetooth = defineCheck({
         fix: `Start it with \`${svcCmd(ctx.dist, "enable-now", "bluetooth")}\`.`,
         confidence: "high",
       }));
-      return findings;
+      return checkOutcome("FINDINGS", { findings, requiredComplete: true });
     }
 
     findings.push(finding({
       severity: "info",
       code: "bluetooth/ok",
-      title: "Bluetooth is working",
-      detail: `The Bluetooth service is running and the controller (${ctrls.join(", ")}) is available.`,
+      title: "Bluetooth daemon is running",
+      detail: `A Bluetooth controller (${ctrls.join(", ")}) is present and the bluetoothd daemon is running. Radio block state and device connectivity were not checked.`,
       evidence: "controller: " + ctrls.join(", ") + "\nbluetoothd: running",
       fix: null,
       confidence: "high",
     }));
-    return findings;
+    return checkOutcome("FINDINGS", { findings, requiredComplete: true });
   },
 });
