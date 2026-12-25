@@ -9,10 +9,11 @@ import { buildDiagnosticVerdict } from "./verdict.js";
 import { normalizeFindings, invalidFindings } from "./findings.js";
 import { checks as CHECKS } from "./checks/index.js";
 import { systemInfo } from "./checks/system.js";
-import { isPro, proInfo } from "./license.js";
+import { isPro, proInfo, featureAuthorization, isFeatureAuthorized, PRO_ENTITLEMENTS } from "./license.js";
 import { loadProModule } from "./pro.js";
-import { shouldAlert, buildAlert, sendAlert } from "./alert.js";
-import { pingHeartbeat } from "./heartbeat.js";
+import { shouldAlert, sendAlertIfAuthorized } from "./alert.js";
+import { pingHeartbeatIfAuthorized } from "./heartbeat.js";
+import { runAuthorizedDaemon } from "./daemon.js";
 import { renderReport, renderJson, renderPlain, renderTodo, SEV_ORDER, countBySeverity, pickNextFinding, jsonForInlineScript } from "./report.js";
 import { urgencyOf } from "./severities.js";
 import { renderMarkdown } from "./markdown.js";
@@ -945,9 +946,15 @@ export async function main(argv) {
   const ignoreCodes = [...loadIgnoreCodes(), ...args.ignoreCodes];
   const thresholds = loadThresholds(config);
 
-  // Pro-only flags are rejected up front in the free edition — the premium
-  // features simply do not exist without a key.
-  if ((args.alertUrl || args.daemon || args.interval || args.heartbeatUrl) && !pro) {
+  // Pro-only flags require BOTH an active license and the matching verified
+  // entitlement (tier alone never grants access). Enforcement is repeated at
+  // the execution boundaries below; the same CLI error/exit semantics are kept.
+  const requiredProEntitlements = [];
+  if (args.alertUrl) requiredProEntitlements.push(PRO_ENTITLEMENTS.AUTOMATED_ALERTS);
+  if (args.heartbeatUrl) requiredProEntitlements.push(PRO_ENTITLEMENTS.HEARTBEAT);
+  if (args.daemon) requiredProEntitlements.push(PRO_ENTITLEMENTS.DAEMON_EXECUTION);
+  if (args.interval !== null) requiredProEntitlements.push(PRO_ENTITLEMENTS.INTERVAL_MONITORING);
+  if (requiredProEntitlements.length > 0 && !isFeatureAuthorized(requiredProEntitlements)) {
     console.error("linvisor: --alert, --daemon, --heartbeat and --interval are LinVisor Pro features — install the Pro add-on to use them (see README #tiers)");
     return 2;
   }
@@ -1402,54 +1409,70 @@ function printIgnoreLists(titles, codes) {
     process.on("SIGINT", () => process.exit(0));
     process.on("SIGTERM", () => process.exit(0));
     console.log(`linvisor agent: checking every ${intervalMs / 1000}s${args.pushUrl ? `, pushing to ${redactUrl(args.pushUrl)}` : ""}${args.alertUrl ? `, alerting ${redactUrl(args.alertUrl)}` : ""}${args.heartbeatUrl ? `, heartbeat ${redactUrl(args.heartbeatUrl)}` : ""}`);
-    for (;;) {
-      const t0 = Date.now();
-      try {
-        const report = attachHistory(await collect());
-        console.log(`${new Date().toISOString()} score=${report.score} high=${report.counts.high} medium=${report.counts.medium} info=${report.counts.info} new=${report.newCount} (${Date.now() - t0}ms)`);
-        if (args.notify && canNotify() && shouldNotify(report)) {
-          sendNotification(notificationFor(report));
-        }
-        if (args.pushUrl) {
-          try {
-          await pushReport(args.pushUrl, {
-            system: report.system,
-            findings: report.findings.map(scrubFinding),
-            score: report.score,
-            scoreStatus: report.scoreStatus,
-            scoreReasons: report.scoreReasons,
-            assessment: report.assessment,
-            newCount: report.newCount,
-            fixedCount: report.fixedCount,
-            diffSinceLast: report.diffSinceLast,
-            skippedChecks: report.skippedChecks,
-            checksAtomicSkipped: report.checksAtomicSkipped,
-            changeMessage: report.changeMessage,
-          }, { apiKey: process.env.FLEET_API_KEY, allowPrivate: args.allowPrivateEndpoint });
-          } catch (err) {
-            console.error(`linvisor: could not send report: ${err.message}`);
+    const daemonAuthorization = () => featureAuthorization(
+      args.interval !== null
+        ? [PRO_ENTITLEMENTS.DAEMON_EXECUTION, PRO_ENTITLEMENTS.INTERVAL_MONITORING]
+        : [PRO_ENTITLEMENTS.DAEMON_EXECUTION]
+    );
+    const stopped = await runAuthorizedDaemon({
+      intervalMs,
+      authorize: daemonAuthorization,
+      cycle: async () => {
+        const t0 = Date.now();
+        try {
+          const report = attachHistory(await collect());
+          // Expiry/revocation during a long cycle stops before any post-run
+          // premium side effects (push is left to the guarded daemon path).
+          const afterCollect = daemonAuthorization();
+          if (!afterCollect.allowed) return { stop: true, authorization: afterCollect };
+          console.log(`${new Date().toISOString()} score=${report.score} high=${report.counts.high} medium=${report.counts.medium} info=${report.counts.info} new=${report.newCount} (${Date.now() - t0}ms)`);
+          if (args.notify && canNotify() && shouldNotify(report)) {
+            sendNotification(notificationFor(report));
           }
-        }
-        if (args.alertUrl && shouldAlert(report)) {
-          try {
-            await sendAlert(args.alertUrl, buildAlert(report), { apiKey: process.env.FLEET_API_KEY, allowPrivate: args.allowPrivateEndpoint });
-            console.log(`Alert sent to ${redactUrl(args.alertUrl)}`);
-          } catch (err) {
-            console.error(`linvisor: could not send alert: ${err.message}`);
+          if (args.pushUrl) {
+            try {
+            await pushReport(args.pushUrl, {
+              system: report.system,
+              findings: report.findings.map(scrubFinding),
+              score: report.score,
+              scoreStatus: report.scoreStatus,
+              scoreReasons: report.scoreReasons,
+              assessment: report.assessment,
+              newCount: report.newCount,
+              fixedCount: report.fixedCount,
+              diffSinceLast: report.diffSinceLast,
+              skippedChecks: report.skippedChecks,
+              checksAtomicSkipped: report.checksAtomicSkipped,
+              changeMessage: report.changeMessage,
+            }, { apiKey: process.env.FLEET_API_KEY, allowPrivate: args.allowPrivateEndpoint });
+            } catch (err) {
+              console.error(`linvisor: could not send report: ${err.message}`);
+            }
           }
-        }
-        if (args.heartbeatUrl) {
-          try {
-            await pingHeartbeat(args.heartbeatUrl, { allowPrivate: args.allowPrivateEndpoint });
-          } catch (err) {
-            console.error(`linvisor: could not ping heartbeat: ${err.message}`);
+          if (args.alertUrl && shouldAlert(report)) {
+            try {
+              const res = await sendAlertIfAuthorized(args.alertUrl, report, { apiKey: process.env.FLEET_API_KEY, allowPrivate: args.allowPrivateEndpoint });
+              if (res.skipped) console.error(`linvisor: --alert skipped: ${res.reason}`);
+              else console.log(`Alert sent to ${redactUrl(args.alertUrl)}`);
+            } catch (err) {
+              console.error(`linvisor: could not send alert: ${err.message}`);
+            }
           }
+          if (args.heartbeatUrl) {
+            try {
+              const res = await pingHeartbeatIfAuthorized(args.heartbeatUrl, { allowPrivate: args.allowPrivateEndpoint });
+              if (res.skipped) console.error(`linvisor: --heartbeat skipped: ${res.reason}`);
+            } catch (err) {
+              console.error(`linvisor: could not ping heartbeat: ${err.message}`);
+            }
+          }
+        } catch (err) {
+          console.error(`linvisor: agent cycle failed: ${err && err.message ? err.message : err}`);
         }
-      } catch (err) {
-        console.error(`linvisor: agent cycle failed: ${err && err.message ? err.message : err}`);
-      }
-      await new Promise((r) => setTimeout(r, intervalMs));
-    }
+      },
+    });
+    console.error(`linvisor: daemon stopped: ${stopped.reason}`);
+    return 2;
   }
 
   if (args.web) {
@@ -1628,8 +1651,11 @@ function printIgnoreLists(titles, codes) {
   if (args.alertUrl) {
     try {
       if (shouldAlert(report)) {
-        await sendAlert(args.alertUrl, buildAlert(report), { apiKey: process.env.FLEET_API_KEY, allowPrivate: args.allowPrivateEndpoint });
-        console.log(`Alert sent to ${args.alertUrl}`);
+        // Re-evaluate the entitlement immediately before the network send:
+        // the license may have expired while the checks were running.
+        const res = await sendAlertIfAuthorized(args.alertUrl, report, { apiKey: process.env.FLEET_API_KEY, allowPrivate: args.allowPrivateEndpoint });
+        if (res.skipped) console.error(`linvisor: --alert skipped: ${res.reason}`);
+        else console.log(`Alert sent to ${args.alertUrl}`);
       }
     } catch (err) {
       console.error(`linvisor: could not send alert: ${err.message}`);
@@ -1640,7 +1666,8 @@ function printIgnoreLists(titles, codes) {
   // silence itself becomes the alert. Best effort, like --alert.
   if (args.heartbeatUrl) {
     try {
-      await pingHeartbeat(args.heartbeatUrl, { allowPrivate: args.allowPrivateEndpoint });
+      const res = await pingHeartbeatIfAuthorized(args.heartbeatUrl, { allowPrivate: args.allowPrivateEndpoint });
+      if (res.skipped) console.error(`linvisor: --heartbeat skipped: ${res.reason}`);
     } catch (err) {
       console.error(`linvisor: could not ping heartbeat: ${err.message}`);
     }

@@ -13,8 +13,10 @@
  * never a changed exit code.
  */
 import { validatePushUrl } from "./fleet.js";
+import { featureAuthorization, PRO_ENTITLEMENTS } from "./license.js";
 
-/** GET the heartbeat URL. Throws on network or HTTP errors. */
+/** GET the heartbeat URL. Throws on network or HTTP errors.
+ *  Low-level transport only — CLI paths must use pingHeartbeatIfAuthorized(). */
 export async function pingHeartbeat(url, { allowPrivate = false } = {}) {
   const err = validatePushUrl(url, { allowPrivate });
   if (err) throw new Error(err.replace(/^--push /, ""));
@@ -25,4 +27,15 @@ export async function pingHeartbeat(url, { allowPrivate = false } = {}) {
   });
   if (!res.ok) throw new Error(`heartbeat endpoint responded ${res.status}`);
   return res;
+}
+
+/**
+ * Execution-boundary wrapper for the Pro heartbeat entitlement.
+ * Re-evaluates the verified license immediately before any network send.
+ */
+export async function pingHeartbeatIfAuthorized(url, options = {}) {
+  const auth = featureAuthorization(PRO_ENTITLEMENTS.HEARTBEAT);
+  if (!auth.allowed) return { skipped: true, reason: auth.reason };
+  await pingHeartbeat(url, options);
+  return { skipped: false, reason: null };
 }

@@ -10,6 +10,7 @@ import os from "node:os";
 
 import { machineId, validatePushUrl } from "./fleet.js";
 import { scrub } from "./support.js";
+import { featureAuthorization, PRO_ENTITLEMENTS } from "./license.js";
 
 /** True when the report has something worth waking a human about. */
 export function shouldAlert(report) {
@@ -40,7 +41,8 @@ export function buildAlert(report) {
   };
 }
 
-/** POST the alert. Throws on network or HTTP errors. */
+/** POST the alert. Throws on network or HTTP errors.
+ *  Low-level transport only — CLI paths must use sendAlertIfAuthorized(). */
 export async function sendAlert(url, payload, { apiKey, allowPrivate = false } = {}) {
   // Same guard as --push: a Bearer token must never travel over plaintext
   // HTTP to a non-loopback host, and private/LAN targets need an opt-in.
@@ -57,4 +59,15 @@ export async function sendAlert(url, payload, { apiKey, allowPrivate = false } =
   });
   if (!res.ok) throw new Error(`alert webhook responded ${res.status}`);
   return res;
+}
+
+/**
+ * Execution-boundary wrapper for the Pro automated-alert entitlement.
+ * Re-evaluates the verified license immediately before any network send.
+ */
+export async function sendAlertIfAuthorized(url, report, options = {}) {
+  const auth = featureAuthorization(PRO_ENTITLEMENTS.AUTOMATED_ALERTS);
+  if (!auth.allowed) return { skipped: true, reason: auth.reason };
+  await sendAlert(url, buildAlert(report), options);
+  return { skipped: false, reason: null };
 }
