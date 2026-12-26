@@ -3,6 +3,24 @@
    Built from the existing surface/ink/accent tokens so Dark, Light and Terminal
    keep the same hierarchy. Status is always text + shape/ink, never colour alone. */
 
+/* === Shared in-view jump navigation === */
+.view-jump {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  max-width: 1280px; width: 100%; margin: 0 0 2px; padding: 0;
+}
+.view-jump-label {
+  font-size: 9.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--muted2); margin-right: 2px;
+}
+.view-jump-btn {
+  appearance: none; font: inherit; font-size: 10.5px; font-weight: 600; line-height: 1.3;
+  color: var(--muted); background: var(--card); border: 1px solid var(--border);
+  border-radius: 999px; padding: 3px 9px; cursor: pointer;
+}
+.view-jump-btn:hover { color: var(--text); border-color: var(--brand-border); background: var(--bg2); }
+.view-jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[id^="perf-sec-"], [id^="net-sec-"], #diag-sec-findings, #diag-sec-outcomes, #diag-sec-coverage { scroll-margin-top: 96px; }
+
 /* === Overview dashboard === */
 .ovdash { display: grid; gap: 14px; max-width: 1080px; margin: 0 0 18px; }
 .ov-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 14px; align-items: start; }
@@ -175,6 +193,12 @@
   display: flex; align-items: center; gap: 7px; padding: 0 2px 6px;
   font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted2);
 }
+summary.diag-group-head { list-style: none; cursor: pointer; user-select: none; }
+summary.diag-group-head::-webkit-details-marker { display: none; }
+summary.diag-group-head::after { content: "\25b8"; font-size: 9px; color: var(--muted2); margin-left: 4px; }
+details.diag-group[open] > summary.diag-group-head::after { content: "\25be"; }
+summary.diag-group-head:hover { color: var(--text); }
+summary.diag-group-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .diag-group-ic { display: inline-flex; align-items: center; }
 .diag-group-n { margin-left: auto; font-family: var(--mono); font-size: 10px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .diag-outcome-list { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--card); }

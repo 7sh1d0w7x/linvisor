@@ -345,7 +345,7 @@ function diagnosticsCoverageHtml(data, model) {
     meta.push('<span class="diag-meta-item"><b>Scope</b> ' + esc(String(assessment.scopeKind || "UNKNOWN")) + "</span>");
   }
   const outcomeList = model.checks.map((c) => c.outcome).filter(Boolean);
-  return '<section class="diag-coverage" aria-label="Assessment coverage">' +
+  return '<section class="diag-coverage" id="diag-sec-coverage" aria-label="Assessment coverage">' +
     '<div class="diag-coverage-head"><h2>All checks</h2>' +
     '<span class="diag-coverage-sub">' + esc(String(model.totalChecks)) + " diagnostic check" + (model.totalChecks === 1 ? "" : "s") +
     " · " + esc(String(actualOutcomes)) + " outcomes in report</span></div>" +
@@ -358,8 +358,11 @@ function diagnosticsCoverageHtml(data, model) {
     "</section>";
 }
 
-function diagnosticsOutcomesHtml(model, filtered, selected) {
-  let html = '<section class="diag-section diag-outcomes" aria-label="Check outcomes">' +
+function diagnosticsOutcomesHtml(model, filtered, selected, opts = {}) {
+  const filtering = !!(String(opts.query || "").trim() ||
+    (opts.severity && opts.severity !== "all") ||
+    (opts.outcome && opts.outcome !== "all"));
+  let html = '<section class="diag-section diag-outcomes" id="diag-sec-outcomes" aria-label="Check outcomes">' +
     '<div class="diag-sec-head"><h2>Check outcomes</h2>' +
     '<span class="diag-sec-sub">how each check ran — non-PASS is not always a failure</span>' +
     '<span class="diag-sec-count">' + esc(String(filtered.checks.length)) + " of " + esc(String(model.checks.length)) + " checks</span></div>";
@@ -369,9 +372,11 @@ function diagnosticsOutcomesHtml(model, filtered, selected) {
     html += '<div class="diag-empty">No checks match the current search or filters.</div>';
   } else {
     for (const group of filtered.groups) {
-      html += '<div class="diag-group" data-category="' + esc(group.category) + '">' +
-        '<div class="diag-group-head"><span class="diag-group-ic" aria-hidden="true">' + catIcon(group.category, 12) + "</span>" +
-        "<span>" + esc(group.label) + '</span><span class="diag-group-n">' + esc(String(group.checks.length)) + "</span></div>" +
+      const hasAttention = group.checks.some((c) => !["PASS", "SKIPPED", "NOT_APPLICABLE"].includes(c.state));
+      const open = filtering || hasAttention || filtered.groups.length === 1;
+      html += '<details class="diag-group" data-category="' + esc(group.category) + '"' + (open ? " open" : "") + ">" +
+        '<summary class="diag-group-head"><span class="diag-group-ic" aria-hidden="true">' + catIcon(group.category, 12) + "</span>" +
+        "<span>" + esc(group.label) + '</span><span class="diag-group-n">' + esc(String(group.checks.length)) + "</span></summary>" +
         '<div class="diag-outcome-list">';
       for (const check of group.checks) {
         const comp = diagnosticCompleteness(check.outcome);
@@ -407,7 +412,7 @@ function diagnosticsOutcomesHtml(model, filtered, selected) {
           "</div>" +
         "</div>";
       }
-      html += "</div></div>";
+      html += "</div></details>";
     }
   }
   return html + "</section>";
@@ -451,7 +456,7 @@ function diagFindingRowHtml(f, model, selected) {
 
 function diagnosticsFindingsHtml(data, model, filtered, opts, selected) {
   const count = filtered.findings.length;
-  let html = '<section class="diag-section diag-findings" aria-label="Findings">' +
+  let html = '<section class="diag-section diag-findings" id="diag-sec-findings" aria-label="Findings">' +
     '<div class="diag-sec-head"><h2>Findings</h2>' +
     '<span class="diag-sec-sub">problems found on this machine</span>' +
     '<span class="diag-sec-count">' + esc(String(count)) + " of " + esc(String(model.findings.length)) + " findings</span></div>";
@@ -482,10 +487,16 @@ function diagnosticsHtml(data, catalog, opts = {}) {
   const model = buildDiagnosticModel(data, catalog);
   const filtered = filterDiagnosticModel(model, opts);
   const selected = opts.selected || null;
-  return diagnosticsCoverageHtml(data, model) +
+  const jumpNav = viewJumpNavHtml([
+    { id: "diag-sec-coverage", label: "Coverage" },
+    { id: "diag-sec-findings", label: "Findings" },
+    { id: "diag-sec-outcomes", label: "Check outcomes" },
+  ], "Diagnostics sections");
+  return jumpNav +
+    diagnosticsCoverageHtml(data, model) +
     '<div class="diag-columns">' +
       diagnosticsFindingsHtml(data, model, filtered, opts, selected) +
-      diagnosticsOutcomesHtml(model, filtered, selected) +
+      diagnosticsOutcomesHtml(model, filtered, selected, opts) +
     "</div>";
 }
 

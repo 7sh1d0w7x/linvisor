@@ -529,6 +529,17 @@ test("gui modules: security posture strip is outcome-aware and firewall-unknown 
   assert.equal(el.innerHTML, "");
 });
 
+test("gui modules: security domain headers offer a Diagnostics Inspect action", () => {
+  const s = makeSandbox();
+  const html = call(s, `moduleViewHtml("security", ${JSON.stringify(securityReport())})`);
+  assert.match(html, /class="obs-inspect mod-domain-inspect"/);
+  assert.match(html, /data-ov-detail-check="ssh"/);
+  assert.match(html, /data-ov-detail-code="ssh\/root-login"/);
+  assert.match(html, /data-ov-detail-check="security"/);
+  assert.match(html, /data-ov-detail-code="security\/firewall"/);
+  assert.match(html, /title="Inspect this domain in Diagnostics"/);
+});
+
 test("gui modules: Checks matrix reads checkOutcomes and distinguishes incomplete states", () => {
   const s = makeSandbox();
   const checks = [

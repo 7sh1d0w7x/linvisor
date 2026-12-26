@@ -98,7 +98,8 @@ function obsFormatIsoShort(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return null;
   const p = (n) => String(n).padStart(2, "0");
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate()) + " " +
+    p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()) + ":" + p(d.getUTCSeconds()) + " UTC";
 }
 
 function obsTelemetryEffectiveStatus(telemetry) {
@@ -206,16 +207,16 @@ function obsFindingsEmptyText(checks, findings) {
   return "No findings attached, but check completeness is not confirmed — not a clean result.";
 }
 
-function obsFindingsSectionHtml(title, findings, checks, kind) {
+function obsFindingsSectionHtml(title, findings, checks, kind, opts = {}) {
   const body = findings && findings.length
     ? obsFindingRowsHtml(findings, kind)
     : '<div class="obs-empty warn">' + esc(obsFindingsEmptyText(checks, findings)) + "</div>";
-  return '<section class="obs-panel obs-findings-section" aria-label="' + esc(title) + '">' +
+  return '<section class="obs-panel obs-findings-section"' + (opts.id ? ' id="' + esc(opts.id) + '"' : "") + ' aria-label="' + esc(title) + '">' +
     '<div class="obs-sec-head"><h2>' + esc(title) + '</h2><span class="obs-sec-count">' + esc(String((findings || []).length)) +
     " finding" + ((findings || []).length === 1 ? "" : "s") + "</span></div>" + body + "</section>";
 }
 
-function obsCheckCoverageHtml(checks, kind) {
+function obsCheckCoverageHtml(checks, kind, id) {
   if (!Array.isArray(checks) || checks.length === 0) return "";
   const rows = checks.map((c) => {
     const state = c.outcome && c.outcome.state ? c.outcome.state : "UNKNOWN";
@@ -227,7 +228,7 @@ function obsCheckCoverageHtml(checks, kind) {
       (reasons ? '<span class="obs-check-reasons">' + esc(reasons) + "</span>" : "") +
     "</button>";
   }).join("");
-  return '<details class="obs-coverage"><summary>Check coverage <span class="obs-cap-note">· ' + esc(String(checks.length)) + " checks</span></summary>" +
+  return '<details class="obs-coverage"' + (id ? ' id="' + esc(id) + '"' : "") + '><summary>Check coverage <span class="obs-cap-note">· ' + esc(String(checks.length)) + " checks</span></summary>" +
     '<div class="obs-check-list">' + rows + "</div></details>";
 }
 
@@ -909,7 +910,7 @@ function perfBarHtml(pct, tone) {
 }
 
 function perfFindingsHtml(model) {
-  return obsFindingsSectionHtml("Performance findings", model.findings, model.checks, "perf");
+  return obsFindingsSectionHtml("Performance findings", model.findings, model.checks, "perf", { id: "perf-sec-findings" });
 }
 
 function perfPressureResourceHtml(label, res) {
@@ -934,7 +935,7 @@ function perfPressurePanelHtml(pressure) {
   const body = perfPressureResourceHtml("CPU", pressure.cpu) +
     perfPressureResourceHtml("Memory", pressure.memory) +
     perfPressureResourceHtml("I/O", pressure.io);
-  return '<section class="obs-panel perf-pressure" aria-label="Pressure stall information">' +
+  return '<section class="obs-panel perf-pressure" id="perf-sec-pressure" aria-label="Pressure stall information">' +
     '<div class="obs-sec-head"><h2>Pressure (PSI)</h2><span class="obs-sec-sub">' +
       esc(pressure.status === "available" ? "available" : obsStatusSummaryText(pressure.status, pressure.reason)) +
       " · " + esc(pressure.source || "proc:/proc/pressure") + "</span></div>" +
@@ -1192,7 +1193,7 @@ function buildPerformanceHtml(model) {
       maxGpu && maxGpu.pct >= 90 ? "warn" : null);
   }
 
-  const metricCards = '<section class="perf-metrics" aria-label="Resource snapshot">' + cpuCard + memCard + swapCard + tempCard + diskCard + gpuCard + "</section>";
+  const metricCards = '<section class="perf-metrics" id="perf-sec-metrics" aria-label="Resource snapshot">' + cpuCard + memCard + swapCard + tempCard + diskCard + gpuCard + "</section>";
 
   /* Memory & OOM panel */
   const consumerRows = mem.topConsumers.length
@@ -1237,7 +1238,7 @@ function buildPerformanceHtml(model) {
         (tp.memory.swap.status !== "available" ? " · " + esc(obsStatusSummaryText(tp.memory.swap.status, tp.memory.swap.reason)) : "") +
         "</div>" : "")
     : "";
-  const memoryPanel = '<section class="obs-panel perf-memory" aria-label="Memory and OOM">' +
+  const memoryPanel = '<section class="obs-panel perf-memory" id="perf-sec-memory" aria-label="Memory and OOM">' +
     '<div class="obs-sec-head"><h2>Memory &amp; OOM</h2><span class="obs-sec-sub">snapshot · kernel log evidence is bounded to the check window</span></div>' +
     '<div class="perf-two-col">' +
       '<div class="perf-breakdown">' +
@@ -1289,7 +1290,7 @@ function buildPerformanceHtml(model) {
     ? '<div class="perf-meta-line muted">Capacity source: ' + esc(tp.storage.capacity.source || "cmd:df -P -B1") +
       (tp.storage.capacity.status !== "available" ? " · " + esc(obsStatusSummaryText(tp.storage.capacity.status, tp.storage.capacity.reason)) : "") + "</div>"
     : "";
-  const storagePanel = '<section class="obs-panel perf-storage" aria-label="Storage and filesystems">' +
+  const storagePanel = '<section class="obs-panel perf-storage" id="perf-sec-storage" aria-label="Storage and filesystems">' +
     '<div class="obs-sec-head"><h2>Storage &amp; filesystems</h2><span class="obs-sec-sub">' + esc(storageSub) + "</span></div>" +
     storageBody + storageSource +
     '<div class="perf-storage-meta">' + inodeHtml + cacheHtml + storageIoHtml +
@@ -1313,25 +1314,35 @@ function buildPerformanceHtml(model) {
       thermal.sensors.map((s) => '<span class="perf-sensor">' + esc(s.label) + " · <b>" + esc(Number(s.celsius).toFixed(1)) + "°C</b></span>").join("") + "</div>"
     : "";
   const gpuTelemetryHtml = tp && tp.gpu ? perfGpuTelemetryHtml(tp.gpu) : "";
-  const diagnosticsPanel = '<section class="obs-panel perf-diagnostics" aria-label="Additional performance diagnostics">' +
+  const diagnosticsPanel = '<section class="obs-panel perf-diagnostics" id="perf-sec-diagnostics" aria-label="Additional performance diagnostics">' +
     '<div class="obs-sec-head"><h2>Thermal, GPU &amp; supporting checks</h2><span class="obs-sec-sub">observed outcomes</span></div>' +
     '<div class="perf-diag-grid">' + diagCards + "</div>" +
     thermalSensorHtml + gpuTelemetryHtml + "</section>";
 
   const telemetryMeta = telemetry ? obsTelemetryMetaHtml(telemetry, "performance") : "";
   const pressurePanel = tp && tp.pressure ? perfPressurePanelHtml(tp.pressure) : "";
+  const jumpItems = [
+    { id: "perf-sec-metrics", label: "Metrics" },
+    ...(pressurePanel ? [{ id: "perf-sec-pressure", label: "Pressure" }] : []),
+    { id: "perf-sec-memory", label: "Memory & OOM" },
+    { id: "perf-sec-storage", label: "Storage" },
+    { id: "perf-sec-diagnostics", label: "Diagnostics" },
+    { id: "perf-sec-findings", label: "Findings" },
+    { id: "perf-sec-coverage", label: "Coverage" },
+  ];
 
   return '<div class="obs-layout kind-performance" id="perf-layout">' +
     '<div class="obs-main">' +
       model.snapshot +
       telemetryMeta +
+      viewJumpNavHtml(jumpItems, "Performance sections") +
       metricCards +
       '<div class="perf-notice">Snapshot diagnostics are point-in-time readings from this report — not continuous monitoring. Missing values are shown as <b>Not reported</b>, never zero.</div>' +
       pressurePanel +
       memoryPanel +
       '<div class="perf-lower-grid">' + storagePanel + diagnosticsPanel + "</div>" +
       perfFindingsHtml(model) +
-      obsCheckCoverageHtml(model.checks, "performance") +
+      obsCheckCoverageHtml(model.checks, "performance", "perf-sec-coverage") +
       obsCapabilitiesHtml(model.capabilities) +
     "</div>" +
     '<aside id="perfdetail" class="obs-detail" hidden aria-live="polite" aria-label="Performance detail" tabindex="-1"></aside>' +
@@ -1851,7 +1862,7 @@ function netTelemetryTrafficPanel(tn) {
       '<td><span class="obs-tel-status status-' + esc(trafficStatus) + '">' + esc(statusText) + "</span></td>" +
     "</tr>";
   }).join("");
-  return '<section class="obs-panel net-traffic" aria-label="Network traffic and link">' +
+  return '<section class="obs-panel net-traffic" id="net-sec-traffic" aria-label="Network traffic and link">' +
     '<div class="obs-sec-head"><h2>Traffic &amp; link</h2><span class="obs-sec-sub">RX/TX counters and interval rates · ' +
       esc(obsStatusSummaryText(section.status || "unavailable", section.reason) || (items.length + " interfaces")) + "</span></div>" +
     '<div class="obs-table-wrap" tabindex="0" role="region" aria-label="Network traffic and link table"><table class="obs-table net-traffic-table"><thead><tr>' +
@@ -1999,7 +2010,7 @@ function buildNetworkHtml(model) {
       tone: obsStatusTone(tl.status),
     };
   }
-  const summaryHtml = '<section class="net-summary" aria-label="Connectivity summary">' +
+  const summaryHtml = '<section class="net-summary" id="net-sec-summary" aria-label="Connectivity summary">' +
     summaryTiles.map((t) =>
       '<article class="net-summary-tile' + (t.tone ? " tone-" + esc(t.tone) : "") + '" data-net-summary="' + esc(t.id) + '">' +
         '<div class="net-summary-k"><span class="net-dot" aria-hidden="true"></span>' + esc(t.label) + "</div>" +
@@ -2008,7 +2019,7 @@ function buildNetworkHtml(model) {
       "</article>").join("") + "</section>";
 
   const flowHtml = route
-    ? '<section class="obs-panel net-flow-panel" aria-label="Default route path">' +
+    ? '<section class="obs-panel net-flow-panel" id="net-sec-route" aria-label="Default route path">' +
       '<div class="obs-sec-head"><h2>Route path</h2><span class="obs-sec-sub">derived from the reported default route · not a live topology</span></div>' +
       '<div class="net-flow">' +
         '<div class="net-node"><span class="net-node-k">This host</span><span class="net-node-v">' + esc(route.src || "source address not reported") + "</span></div>" +
@@ -2023,7 +2034,7 @@ function buildNetworkHtml(model) {
     const ifHead = tn.interfaces.status === "available"
       ? String(model.interfaces.length) + " reported · " + (tn.interfaces.source || "sysfs:/sys/class/net")
       : obsStatusSummaryText(tn.interfaces.status || "unavailable", tn.interfaces.reason) + (tn.interfaces.source ? " · " + tn.interfaces.source : "");
-    interfacesPanel = '<section class="obs-panel net-interfaces" aria-label="Network interfaces">' +
+    interfacesPanel = '<section class="obs-panel net-interfaces" id="net-sec-interfaces" aria-label="Network interfaces">' +
       '<div class="obs-sec-head"><h2>Interfaces</h2><span class="obs-sec-sub">' + esc(ifHead) + "</span></div>" +
       '<div class="net-iface-gridwrap">' + netTelemetryInterfaceCards(tn) + "</div></section>";
   } else {
@@ -2044,13 +2055,13 @@ function buildNetworkHtml(model) {
     } else {
       ifaceCards = '<div class="obs-empty">No interface details are present in this report. ' + esc(model.routeNote || "") + "</div>";
     }
-    interfacesPanel = '<section class="obs-panel net-interfaces" aria-label="Network interfaces">' +
+    interfacesPanel = '<section class="obs-panel net-interfaces" id="net-sec-interfaces" aria-label="Network interfaces">' +
       '<div class="obs-sec-head"><h2>Interfaces</h2><span class="obs-sec-sub">' + esc(String(model.interfaces.length)) + ' reported</span></div>' +
       '<div class="net-iface-gridwrap">' + ifaceCards + "</div></section>";
   }
   const trafficPanel = tn ? netTelemetryTrafficPanel(tn) : "";
 
-  const dnsPanel = '<section class="obs-panel net-dns" aria-label="DNS resolver">' +
+  const dnsPanel = '<section class="obs-panel net-dns" id="net-sec-dns" aria-label="DNS resolver">' +
     '<div class="obs-sec-head"><h2>DNS</h2><span class="obs-sec-sub">' +
       esc(td ? "resolution result · configured resolvers from /etc/resolv.conf" : "resolution result · resolver config not in report") +
     "</span></div>" +
@@ -2067,7 +2078,7 @@ function buildNetworkHtml(model) {
 
   let routingPanel;
   if (tr) {
-    routingPanel = '<section class="obs-panel net-routing" aria-label="Routing table">' +
+    routingPanel = '<section class="obs-panel net-routing" id="net-sec-routing" aria-label="Routing table">' +
       '<div class="obs-sec-head"><h2>Routing</h2><span class="obs-sec-sub">' +
         esc("telemetry routing table · " + (tr.status === "available" ? "from ip route" : obsStatusSummaryText(tr.status, tr.reason))) +
       "</span></div>" +
@@ -2091,7 +2102,7 @@ function buildNetworkHtml(model) {
     } else {
       routeBody = '<div class="obs-empty">Routing table is not included in this report' + (model.routeNote ? " — " + esc(model.routeNote) : ".") + "</div>";
     }
-    routingPanel = '<section class="obs-panel net-routing" aria-label="Routing table">' +
+    routingPanel = '<section class="obs-panel net-routing" id="net-sec-routing" aria-label="Routing table">' +
       '<div class="obs-sec-head"><h2>Routing</h2><span class="obs-sec-sub">reported default route only</span></div>' +
       routeBody +
       '<div class="obs-muted net-footnote">The report exposes the default route, not the full routing table.</div>' +
@@ -2100,7 +2111,7 @@ function buildNetworkHtml(model) {
 
   let portsPanel;
   if (tl) {
-    portsPanel = '<section class="obs-panel net-ports" aria-label="Listening sockets">' +
+    portsPanel = '<section class="obs-panel net-ports" id="net-sec-ports" aria-label="Listening sockets">' +
       '<div class="obs-sec-head"><h2>Listening sockets</h2><span class="obs-sec-sub">' +
         esc(tl.status === "available" ? "TCP & UDP · scope classified" : obsStatusSummaryText(tl.status || "unavailable", tl.reason)) +
       "</span></div>" +
@@ -2127,13 +2138,13 @@ function buildNetworkHtml(model) {
       portsBody += '<div class="net-panel-detail">' + esc(model.ports.note || "") + "</div>";
       portsBody += '<div class="obs-muted net-footnote">A non-loopback listener is not proof of public reachability; external reachability is not tested by LinVisor.</div>';
     }
-    portsPanel = '<section class="obs-panel net-ports" aria-label="Listening services">' +
+    portsPanel = '<section class="obs-panel net-ports" id="net-sec-ports" aria-label="Listening services">' +
       '<div class="obs-sec-head"><h2>Listening services</h2><span class="obs-sec-sub">' + esc(model.ports.label) + "</span></div>" +
       portsBody +
     "</section>";
   }
 
-  const miscPanel = '<section class="obs-panel net-misc" aria-label="Time and WiFi diagnostics">' +
+  const miscPanel = '<section class="obs-panel net-misc" id="net-sec-misc" aria-label="Time and WiFi diagnostics">' +
     '<div class="obs-sec-head"><h2>Time &amp; wireless</h2><span class="obs-sec-sub">observed check results</span></div>' +
     '<div class="net-diag-grid">' +
       '<article class="net-diag"><div class="net-diag-k">Time synchronization</div><div class="net-diag-v">' + esc(model.ntp.label) + "</div>" +
@@ -2147,10 +2158,23 @@ function buildNetworkHtml(model) {
     "</div></section>";
 
   const telemetryMeta = telemetry ? obsTelemetryMetaHtml(telemetry, "network") : "";
+  const jumpItems = [
+    { id: "net-sec-summary", label: "Summary" },
+    ...(flowHtml ? [{ id: "net-sec-route", label: "Route" }] : []),
+    { id: "net-sec-interfaces", label: "Interfaces" },
+    ...(trafficPanel ? [{ id: "net-sec-traffic", label: "Traffic" }] : []),
+    { id: "net-sec-dns", label: "DNS" },
+    { id: "net-sec-routing", label: "Routing" },
+    { id: "net-sec-ports", label: "Sockets" },
+    { id: "net-sec-misc", label: "Time & WiFi" },
+    { id: "net-sec-findings", label: "Findings" },
+    { id: "net-sec-coverage", label: "Coverage" },
+  ];
   return '<div class="obs-layout kind-network" id="net-layout">' +
     '<div class="obs-main">' +
       model.snapshot +
       telemetryMeta +
+      viewJumpNavHtml(jumpItems, "Network sections") +
       summaryHtml +
       flowHtml +
       interfacesPanel +
@@ -2158,8 +2182,8 @@ function buildNetworkHtml(model) {
       '<div class="net-two-col">' + dnsPanel + routingPanel + "</div>" +
       portsPanel +
       miscPanel +
-      obsFindingsSectionHtml("Network findings", model.findings, model.checks, "net") +
-      obsCheckCoverageHtml(model.checks, "network") +
+      obsFindingsSectionHtml("Network findings", model.findings, model.checks, "net", { id: "net-sec-findings" }) +
+      obsCheckCoverageHtml(model.checks, "network", "net-sec-coverage") +
       obsCapabilitiesHtml(model.capabilities) +
     "</div>" +
     '<aside id="netdetail" class="obs-detail" hidden aria-live="polite" aria-label="Network detail" tabindex="-1"></aside>' +

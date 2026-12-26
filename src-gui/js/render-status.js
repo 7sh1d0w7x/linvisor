@@ -104,6 +104,21 @@ function renderStatusMessage(findings) {
   return { headline, sublabel, level, high, med, inf };
 }
 
+function withheldReasonText(data) {
+  const counts = data && data.assessment && data.assessment.counts && typeof data.assessment.counts === "object"
+    ? data.assessment.counts : {};
+  const bits = [];
+  for (const [key, label] of [["partial", "partial"], ["unavailable", "unavailable"], ["error", "error"], ["timeout", "timeout"]]) {
+    const n = Number(counts[key]);
+    if (Number.isFinite(n) && n > 0) bits.push(n + " " + label);
+  }
+  if (bits.length) return bits.join(" \u00b7 ");
+  const reasons = Array.isArray(data && data.scoreReasons)
+    ? data.scoreReasons.map((r) => typeof r === "string" ? r : r && r.code).filter(Boolean)
+    : [];
+  return reasons.join(" \u00b7 ");
+}
+
 function renderStatus(data) {
   const { findings = [], system = {} } = data;
   const ver = (data.version || "").replace(/^v/, "");
@@ -122,16 +137,18 @@ function renderStatus(data) {
   const completeAssessment = assessmentComplete(data);
   const authoritative = scorePresent && completeAssessment;
   const hasScore = scorePresent && typeof data.score === "number";
+  const reasonCodes = Array.isArray(data.scoreReasons) && data.scoreReasons.length
+    ? data.scoreReasons.map((r) => typeof r === "string" ? r : r && r.code).filter(Boolean)
+    : [];
+  const scoreLabel = data.scoreStatus
+    ? String(data.scoreStatus).toLowerCase()
+    : (hasScore ? "legacy/unverified" : "unavailable");
+  const withheldReason = !authoritative ? withheldReasonText(data) : "";
   if (!authoritative) {
     msg.headline = "Assessment " + String(data.assessment && data.assessment.status ? data.assessment.status : "unavailable").toLowerCase();
-    const reasonCodes = Array.isArray(data.scoreReasons) && data.scoreReasons.length
-      ? " · " + data.scoreReasons.map((r) => typeof r === "string" ? r : r && r.code).filter(Boolean).join(", ")
-      : "";
-    const scoreLabel = data.scoreStatus
-      ? String(data.scoreStatus).toLowerCase()
-      : (hasScore ? "legacy/unverified" : "unavailable");
     msg.sublabel = "Score " + scoreLabel + " — " +
-      String(data.assessment?.coverage || "unknown").toLowerCase() + " evidence" + reasonCodes;
+      String(data.assessment?.coverage || "unknown").toLowerCase() + " evidence" +
+      (reasonCodes.length ? " · " + reasonCodes.join(", ") : "");
   }
   const { headline, sublabel } = msg;
 
@@ -174,6 +191,10 @@ function renderStatus(data) {
         ? '<b>' + high + "</b> high · <b>" + med + "</b> medium" + (inf ? " · " + inf + " info" : "")
         : esc(sublabel)) +
     "</div>" +
+    (!authoritative
+      ? '<div class="sr-reason" title="' + esc(reasonCodes.join(", ") || withheldReason || "assessment incomplete") + '">' +
+          esc(withheldReason || ("Score " + scoreLabel)) + "</div>"
+      : "") +
     '<div class="sr-meta">' +
       chips +
       '<span id="hero-spark" class="chip-trend" hidden></span>' +

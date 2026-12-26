@@ -451,6 +451,19 @@ test("renderStatus: the rail Health block renders and keeps the live ids", () =>
   assert.ok(html.includes('id="statusdot"') && html.includes('id="statuspill-txt"'), "live checked-ago ids preserved");
 });
 
+test("renderStatus: withheld Health block states partial/unavailable evidence counts", () => {
+  const s = makeSandbox();
+  vm.runInContext(
+    `renderStatus({ findings: [{ severity: "medium" }], system: { distro: "D", kernel: "K", cores: "4", uptime: "1h" }, score: null, scoreStatus: "WITHHELD", scoreReasons: ["PARTIAL_EVIDENCE", "CHECK_UNAVAILABLE"], assessment: { status: "INCOMPLETE", scopeKind: "FULL", coverage: "PARTIAL", counts: { partial: 3, unavailable: 1 } } })`,
+    s.ctx
+  );
+  const html = s.el("#status").innerHTML;
+  assert.match(html, /class="sr-reason"/);
+  assert.match(html, /3 partial · 1 unavailable/);
+  assert.match(html, /title="PARTIAL_EVIDENCE, CHECK_UNAVAILABLE"/);
+  assert.match(html, /Assessment incomplete/);
+});
+
 test("renderStatus: the pulse dot sits where the score says it does", () => {
   /* The dot marks the end of the trace, i.e. the current reading. It is an
      HTML span placed by an inline `left`, so the only thing that can move it

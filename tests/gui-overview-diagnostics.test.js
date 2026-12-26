@@ -533,6 +533,26 @@ test("diagnostics: every supported check outcome stays distinct in model and HTM
   assert.doesNotMatch(html, />clean</i);
 });
 
+test("diagnostics: section jumps and attention-first collapsible category groups", () => {
+  const s = makeSandbox();
+  const data = diagnosticReport();
+  const catalog = [
+    ...diagnosticCatalog(),
+    { id: "delta", title: "Delta Pass", category: "performance", appliesTo: ["desktop"], appliesHere: true },
+  ];
+  data.checkOutcomes.push(outcome("delta", "PASS"));
+  const html = call(s, `diagnosticsHtml(${JSON.stringify(data)}, ${JSON.stringify(catalog)}, {})`);
+  assert.match(html, /class="view-jump"/);
+  for (const id of ["diag-sec-coverage", "diag-sec-findings", "diag-sec-outcomes"]) {
+    assert.ok(html.includes(`id="${id}"`), `diagnostics target ${id}`);
+    assert.ok(html.includes(`data-jump-target="${id}"`), `diagnostics jump ${id}`);
+  }
+  assert.match(html, /<details class="diag-group" data-category="system" open>/);
+  assert.match(html, /<details class="diag-group" data-category="network" open>/);
+  assert.match(html, /<details class="diag-group" data-category="software">/, "NOT_APPLICABLE-only category starts collapsed");
+  assert.match(html, /<summary class="diag-group-head">/);
+});
+
 test("diagnostics: detail renders all eight sections, evidence, provenance and remediation truthfully", () => {
   const s = makeSandbox();
   const data = diagnosticReport();

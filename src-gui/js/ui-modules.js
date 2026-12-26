@@ -336,11 +336,16 @@ function moduleRiskMetricsHtml(model, extraRows) {
 }
 
 function moduleDomainHeadHtml(check, dl, completeFlag, completeCls, state) {
+  const first = Array.isArray(check.findings) && check.findings.length ? check.findings[0] : null;
   return '<div class="sec-domain-head">' +
     '<div class="mod-domain-intro"><div class="mod-kicker">' + esc(dl.label) + '</div>' +
     '<div class="sec-domain-sub">' + esc(check.title) + ' <span class="co-id">' + esc(check.id) + "</span></div></div>" +
     '<div class="co-badges">' + outcomeBadge(state) +
-      '<span class="evidence-flag ' + completeCls + '">' + esc(completeFlag) + "</span></div>" +
+      '<span class="evidence-flag ' + completeCls + '">' + esc(completeFlag) + "</span>" +
+      '<button type="button" class="obs-inspect mod-domain-inspect" data-ov-detail-check="' + esc(check.id) +
+        '" data-ov-detail-code="' + esc(first && first.code ? first.code : "") +
+        '" title="Inspect this domain in Diagnostics">Inspect</button>' +
+    "</div>" +
   "</div>";
 }
 

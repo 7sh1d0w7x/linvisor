@@ -17,6 +17,11 @@
 .hs-title { margin: 3px 0 0; font-size: 15px; font-weight: 700; letter-spacing: -.015em; color: var(--text); }
 .hs-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .hs-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); background: var(--bg2); border-radius: 999px; padding: 3px 9px; font-variant-numeric: tabular-nums; }
+button.hs-chip { cursor: pointer; font-family: inherit; line-height: 1.25; }
+button.hs-chip:hover { color: var(--text); border-color: var(--brand-border); background: var(--card); }
+button.hs-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hs-chip.active { background: var(--brand-subtle); border-color: var(--brand-border); color: var(--text); }
+.hs-chip-all.active { color: var(--brand-primary); }
 .hs-chip b { color: var(--text); }
 .hs-chip-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted2); flex-shrink: 0; }
 .hs-chip-comparable { color: var(--green); border-color: color-mix(in srgb, var(--green) 32%, var(--border)); }
@@ -27,6 +32,9 @@
 .hs-chip-withheld .hs-chip-dot { background: var(--red); }
 .hs-chip-incompatible .hs-chip-dot { background: var(--muted2); }
 .hs-note { margin: 8px 0 0; font-size: 12px; color: var(--muted); line-height: 1.55; }
+.hs-pager { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.hs-pager-btn { font-size: 11px; }
+.hs-pager-count { color: var(--muted2); font-weight: 400; }
 .hs-timeline { list-style: none; margin: 0; padding: 0 0 0 22px; position: relative; display: flex; flex-direction: column; gap: 10px; }
 .hs-timeline::before { content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--border); }
 .hs-item { position: relative; }

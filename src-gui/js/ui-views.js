@@ -217,7 +217,38 @@ function setupBrand() {
   });
 }
 
+let __viewJumpBound = false;
+
+/* In-view section jump navigation for long workspaces. Buttons scroll to
+   local section IDs without touching the URL or browser history. */
+function viewJumpNavHtml(items, label) {
+  const list = (Array.isArray(items) ? items : []).filter((it) => it && it.id && it.label);
+  if (!list.length) return "";
+  return '<nav class="view-jump" aria-label="' + esc(label || "Jump to section") + '">' +
+    '<span class="view-jump-label">Jump to</span>' +
+    list.map((it) =>
+      '<button type="button" class="view-jump-btn" data-jump-target="' + esc(it.id) + '">' + esc(it.label) + "</button>"
+    ).join("") +
+  "</nav>";
+}
+
+function bindViewJumps() {
+  if (__viewJumpBound || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  __viewJumpBound = true;
+  document.addEventListener("click", (e) => {
+    const btn = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-jump-target]") : null;
+    if (!btn) return;
+    const target = typeof document.getElementById === "function" ? document.getElementById(btn.getAttribute("data-jump-target") || "") : null;
+    if (!target) return;
+    e.preventDefault();
+    try {
+      target.scrollIntoView({ behavior: typeof scrollBehavior === "function" ? scrollBehavior() : "auto", block: "start" });
+    } catch {}
+  });
+}
+
 function setupViews() {
+  bindViewJumps();
   // Restore the last view before first paint settles — unless the URL
   // already named one (?view= wins over the remembered preference).
   if (!urlViewApplied) {

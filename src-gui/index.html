@@ -414,6 +414,7 @@ button.iconbtn:hover { color: var(--text); }
 .sr-msg { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
 .sr-line { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
 .sr-line b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.sr-reason { margin-top: 3px; font-size: 10.5px; line-height: 1.35; color: var(--muted2); overflow-wrap: anywhere; }
 .sr-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
 .sr-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--border); font-size: 10.5px; color: var(--muted2); }
 .sr-fresh { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
@@ -1465,6 +1466,9 @@ body.compact #report { gap: 8px; }
 .co-title h3 { font-size: 13.5px; font-weight: 650; color: var(--text); }
 .co-id { font-family: var(--mono); font-size: 10px; color: var(--muted2); }
 .co-badges { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.sec-domain-head .mod-domain-inspect, .infra-service-head .mod-domain-inspect {
+  font-size: 9.5px; padding: 2px 7px; margin-left: 2px; line-height: 1.35;
+}
 .co-note { padding: 8px 14px; font-size: 12px; color: var(--muted); line-height: 1.5; }
 .co-note.co-empty { padding: 12px 14px; color: var(--muted); }
 .co-applicability { border-bottom: 1px solid var(--border); color: var(--muted2); }
@@ -1527,6 +1531,24 @@ body.compact #report { gap: 8px; }
 /* === Overview dashboard + Diagnostics workspace ===
    Built from the existing surface/ink/accent tokens so Dark, Light and Terminal
    keep the same hierarchy. Status is always text + shape/ink, never colour alone. */
+
+/* === Shared in-view jump navigation === */
+.view-jump {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  max-width: 1280px; width: 100%; margin: 0 0 2px; padding: 0;
+}
+.view-jump-label {
+  font-size: 9.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--muted2); margin-right: 2px;
+}
+.view-jump-btn {
+  appearance: none; font: inherit; font-size: 10.5px; font-weight: 600; line-height: 1.3;
+  color: var(--muted); background: var(--card); border: 1px solid var(--border);
+  border-radius: 999px; padding: 3px 9px; cursor: pointer;
+}
+.view-jump-btn:hover { color: var(--text); border-color: var(--brand-border); background: var(--bg2); }
+.view-jump-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[id^="perf-sec-"], [id^="net-sec-"], #diag-sec-findings, #diag-sec-outcomes, #diag-sec-coverage { scroll-margin-top: 96px; }
 
 /* === Overview dashboard === */
 .ovdash { display: grid; gap: 14px; max-width: 1080px; margin: 0 0 18px; }
@@ -1700,6 +1722,12 @@ body.compact #report { gap: 8px; }
   display: flex; align-items: center; gap: 7px; padding: 0 2px 6px;
   font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted2);
 }
+summary.diag-group-head { list-style: none; cursor: pointer; user-select: none; }
+summary.diag-group-head::-webkit-details-marker { display: none; }
+summary.diag-group-head::after { content: "\25b8"; font-size: 9px; color: var(--muted2); margin-left: 4px; }
+details.diag-group[open] > summary.diag-group-head::after { content: "\25be"; }
+summary.diag-group-head:hover { color: var(--text); }
+summary.diag-group-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .diag-group-ic { display: inline-flex; align-items: center; }
 .diag-group-n { margin-left: auto; font-family: var(--mono); font-size: 10px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .diag-outcome-list { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--card); }
@@ -2271,6 +2299,11 @@ html.wide .obs-layout.has-detail .net-summary { grid-template-columns: repeat(au
 .hs-title { margin: 3px 0 0; font-size: 15px; font-weight: 700; letter-spacing: -.015em; color: var(--text); }
 .hs-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .hs-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); background: var(--bg2); border-radius: 999px; padding: 3px 9px; font-variant-numeric: tabular-nums; }
+button.hs-chip { cursor: pointer; font-family: inherit; line-height: 1.25; }
+button.hs-chip:hover { color: var(--text); border-color: var(--brand-border); background: var(--card); }
+button.hs-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hs-chip.active { background: var(--brand-subtle); border-color: var(--brand-border); color: var(--text); }
+.hs-chip-all.active { color: var(--brand-primary); }
 .hs-chip b { color: var(--text); }
 .hs-chip-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted2); flex-shrink: 0; }
 .hs-chip-comparable { color: var(--green); border-color: color-mix(in srgb, var(--green) 32%, var(--border)); }
@@ -2281,6 +2314,9 @@ html.wide .obs-layout.has-detail .net-summary { grid-template-columns: repeat(au
 .hs-chip-withheld .hs-chip-dot { background: var(--red); }
 .hs-chip-incompatible .hs-chip-dot { background: var(--muted2); }
 .hs-note { margin: 8px 0 0; font-size: 12px; color: var(--muted); line-height: 1.55; }
+.hs-pager { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.hs-pager-btn { font-size: 11px; }
+.hs-pager-count { color: var(--muted2); font-weight: 400; }
 .hs-timeline { list-style: none; margin: 0; padding: 0 0 0 22px; position: relative; display: flex; flex-direction: column; gap: 10px; }
 .hs-timeline::before { content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--border); }
 .hs-item { position: relative; }
@@ -8451,9 +8487,21 @@ function hsComputeDiffs(rawRuns) {
   return out;
 }
 
-function historyTimelineHtml(rawRuns, comparableRuns, meta) {
+const HS_HISTORY_PAGE_SIZE = 10;
+const HS_HISTORY_KINDS = ["all", "comparable", "incomplete", "withheld", "incompatible"];
+let hsHistoryFilter = "all";
+let hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+let hsHistoryRunCount = -1;
+let hsLastRawRuns = [];
+let hsLastComparableRuns = [];
+let hsLastHistoryMeta = null;
+
+function historyTimelineHtml(rawRuns, comparableRuns, meta, opts = {}) {
   const runs = hsList(rawRuns);
   if (!runs.length) return "";
+  const filter = HS_HISTORY_KINDS.includes(opts.filter) ? opts.filter : "all";
+  const pageSize = Number.isInteger(opts.pageSize) && opts.pageSize > 0 ? opts.pageSize : HS_HISTORY_PAGE_SIZE;
+  const visible = Number.isInteger(opts.visible) && opts.visible > 0 ? opts.visible : pageSize;
   const comparableKeys = hsComparableKeys(comparableRuns);
   const classes = runs.map((r) => historyRunClass(r, comparableKeys));
   const counts = { comparable: 0, incomplete: 0, withheld: 0, incompatible: 0 };
@@ -8463,17 +8511,23 @@ function historyTimelineHtml(rawRuns, comparableRuns, meta) {
   for (let i = runs.length - 1; i >= 0; i -= 1) {
     if (hsList(runs[i].findings).length > 0) { latestFindingIdx = i; break; }
   }
+  const filterLabel = { all: "All", comparable: "Comparable", incomplete: "Incomplete", withheld: "Withheld", incompatible: "Incompatible" };
   const summaryChips = [
-    ["comparable", "Comparable", counts.comparable],
-    ["incomplete", "Incomplete", counts.incomplete],
-    ["withheld", "Withheld", counts.withheld],
-    ["incompatible", "Incompatible", counts.incompatible],
-  ].map(([kind, label, n]) =>
-    '<span class="hs-chip hs-chip-' + kind + '" data-history-kind="' + kind + '"><span class="hs-chip-dot" aria-hidden="true"></span>' +
-    esc(label) + ' <b>' + n + "</b></span>"
-  ).join("");
-  const cards = [];
+    ['<button type="button" class="hs-chip hs-chip-all' + (filter === "all" ? " active" : "") + '" data-history-filter="all" aria-pressed="' + (filter === "all" ? "true" : "false") + '">All <b>' + runs.length + "</b></button>", "all", "All", runs.length],
+    ...["comparable", "incomplete", "withheld", "incompatible"].map((kind) => [
+      '<button type="button" class="hs-chip hs-chip-' + kind + (filter === kind ? " active" : "") + '" data-history-kind="' + kind +
+        '" data-history-filter="' + kind + '" aria-pressed="' + (filter === kind ? "true" : "false") + '">' +
+        '<span class="hs-chip-dot" aria-hidden="true"></span>' + esc(filterLabel[kind]) + ' <b>' + counts[kind] + "</b></button>",
+      kind, filterLabel[kind], counts[kind],
+    ]),
+  ].map(([html]) => html).join("");
+  const filteredIndices = [];
   for (let i = runs.length - 1; i >= 0; i -= 1) {
+    if (filter === "all" || classes[i].kind === filter) filteredIndices.push(i);
+  }
+  const shownIndices = filteredIndices.slice(0, visible);
+  const cards = [];
+  for (const i of shownIndices) {
     const run = runs[i];
     const cls = classes[i];
     const diff = diffs.get(i);
@@ -8510,21 +8564,79 @@ function historyTimelineHtml(rawRuns, comparableRuns, meta) {
     counts.incompatible + ' incompatible">' +
     compSeg("comparable", counts.comparable) + compSeg("incomplete", counts.incomplete) +
     compSeg("withheld", counts.withheld) + compSeg("incompatible", counts.incompatible) + "</div>";
+  const rangeText = filteredIndices.length
+    ? " Showing <b>" + shownIndices.length + "</b> of <b>" + filteredIndices.length + "</b>" +
+      (filter === "all" ? " stored run" + (filteredIndices.length === 1 ? "" : "s") : " " + esc(filterLabel[filter]).toLowerCase() + " run" + (filteredIndices.length === 1 ? "" : "s")) + "."
+    : "";
+  let timelineBody;
+  if (cards.length) {
+    timelineBody = '<ol class="hs-timeline" aria-label="Assessment timeline">' + cards.join("") + "</ol>";
+  } else {
+    timelineBody = '<div class="hist-empty hist-state is-incompatible"><div class="hist-state-kicker">No runs match this filter</div>' +
+      "No stored runs are classified as <b>" + esc(filterLabel[filter]) + "</b>. Choose another filter or All to see the stored timeline.</div>";
+  }
+  let pager = "";
+  if (filteredIndices.length > pageSize) {
+    const remaining = filteredIndices.length - shownIndices.length;
+    if (remaining > 0) {
+      const step = Math.min(pageSize, remaining);
+      pager = '<button type="button" class="toolbtn hs-pager-btn" data-history-more="' + step + '">Show ' + step + ' more <span class="hs-pager-count">(' + remaining + " hidden)</span></button>";
+    } else {
+      pager = '<button type="button" class="toolbtn hs-pager-btn" data-history-collapse="1">Collapse to ' + pageSize + " runs</button>";
+    }
+  }
   return '<section class="hs-overview" aria-label="Assessment timeline summary">' +
       '<div class="hs-overview-head">' +
         '<div><div class="hs-kicker">Assessment timeline</div><h2 class="hs-title">Stored runs and comparability</h2></div>' +
-        '<div class="hs-chips">' + summaryChips + "</div>" +
+        '<div class="hs-chips" role="group" aria-label="Filter stored runs by comparability">' + summaryChips + "</div>" +
       "</div>" + compBar +
       '<p class="hs-note">Only comparable runs feed the score trend and deltas. Incomplete, withheld and incompatible runs stay in the record below; improvement, score deltas and new/resolved findings are never inferred from an incomplete assessment. ' +
-      "<b>" + runs.length + "</b> stored run" + (runs.length === 1 ? "" : "s") + " · newest first.</p>" +
+      "<b>" + runs.length + "</b> stored run" + (runs.length === 1 ? "" : "s") + " · newest first." + rangeText + "</p>" +
     "</section>" +
-    '<ol class="hs-timeline" aria-label="Assessment timeline">' + cards.join("") + "</ol>";
+    timelineBody +
+    (pager ? '<div class="hs-pager" aria-label="Timeline pagination">' + pager + "</div>" : "");
+}
+
+function bindHistoryTimeline(box) {
+  if (!box || box.__hsTimelineBound) return;
+  box.__hsTimelineBound = true;
+  if (typeof box.addEventListener !== "function") return;
+  box.addEventListener("click", (e) => {
+    const target = e.target && e.target.closest ? e.target.closest("[data-history-filter],[data-history-more],[data-history-collapse]") : null;
+    if (!target) return;
+    if (target.hasAttribute("data-history-filter")) {
+      const next = target.getAttribute("data-history-filter") || "all";
+      hsHistoryFilter = HS_HISTORY_KINDS.includes(next) ? next : "all";
+      hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+      renderHistoryTimeline(hsLastRawRuns, hsLastComparableRuns, hsLastHistoryMeta);
+      return;
+    }
+    if (target.hasAttribute("data-history-more")) {
+      const n = Number(target.getAttribute("data-history-more"));
+      hsHistoryVisible += Number.isFinite(n) && n > 0 ? n : HS_HISTORY_PAGE_SIZE;
+      renderHistoryTimeline(hsLastRawRuns, hsLastComparableRuns, hsLastHistoryMeta);
+      return;
+    }
+    if (target.hasAttribute("data-history-collapse")) {
+      hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+      renderHistoryTimeline(hsLastRawRuns, hsLastComparableRuns, hsLastHistoryMeta);
+    }
+  });
 }
 
 function renderHistoryTimeline(rawRuns, comparableRuns, meta) {
   const box = $("#history-timeline");
   if (!box) return;
-  const html = historyTimelineHtml(rawRuns, comparableRuns, meta);
+  const count = hsList(rawRuns).length;
+  if (count !== hsHistoryRunCount) {
+    hsHistoryRunCount = count;
+    hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+  }
+  hsLastRawRuns = rawRuns;
+  hsLastComparableRuns = comparableRuns;
+  hsLastHistoryMeta = meta;
+  bindHistoryTimeline(box);
+  const html = historyTimelineHtml(rawRuns, comparableRuns, meta, { filter: hsHistoryFilter, visible: hsHistoryVisible });
   box.innerHTML = html;
   box.hidden = !html;
 }
@@ -9019,11 +9131,16 @@ function moduleRiskMetricsHtml(model, extraRows) {
 }
 
 function moduleDomainHeadHtml(check, dl, completeFlag, completeCls, state) {
+  const first = Array.isArray(check.findings) && check.findings.length ? check.findings[0] : null;
   return '<div class="sec-domain-head">' +
     '<div class="mod-domain-intro"><div class="mod-kicker">' + esc(dl.label) + '</div>' +
     '<div class="sec-domain-sub">' + esc(check.title) + ' <span class="co-id">' + esc(check.id) + "</span></div></div>" +
     '<div class="co-badges">' + outcomeBadge(state) +
-      '<span class="evidence-flag ' + completeCls + '">' + esc(completeFlag) + "</span></div>" +
+      '<span class="evidence-flag ' + completeCls + '">' + esc(completeFlag) + "</span>" +
+      '<button type="button" class="obs-inspect mod-domain-inspect" data-ov-detail-check="' + esc(check.id) +
+        '" data-ov-detail-code="' + esc(first && first.code ? first.code : "") +
+        '" title="Inspect this domain in Diagnostics">Inspect</button>' +
+    "</div>" +
   "</div>";
 }
 
@@ -9380,7 +9497,38 @@ function setupBrand() {
   });
 }
 
+let __viewJumpBound = false;
+
+/* In-view section jump navigation for long workspaces. Buttons scroll to
+   local section IDs without touching the URL or browser history. */
+function viewJumpNavHtml(items, label) {
+  const list = (Array.isArray(items) ? items : []).filter((it) => it && it.id && it.label);
+  if (!list.length) return "";
+  return '<nav class="view-jump" aria-label="' + esc(label || "Jump to section") + '">' +
+    '<span class="view-jump-label">Jump to</span>' +
+    list.map((it) =>
+      '<button type="button" class="view-jump-btn" data-jump-target="' + esc(it.id) + '">' + esc(it.label) + "</button>"
+    ).join("") +
+  "</nav>";
+}
+
+function bindViewJumps() {
+  if (__viewJumpBound || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  __viewJumpBound = true;
+  document.addEventListener("click", (e) => {
+    const btn = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-jump-target]") : null;
+    if (!btn) return;
+    const target = typeof document.getElementById === "function" ? document.getElementById(btn.getAttribute("data-jump-target") || "") : null;
+    if (!target) return;
+    e.preventDefault();
+    try {
+      target.scrollIntoView({ behavior: typeof scrollBehavior === "function" ? scrollBehavior() : "auto", block: "start" });
+    } catch {}
+  });
+}
+
 function setupViews() {
+  bindViewJumps();
   // Restore the last view before first paint settles — unless the URL
   // already named one (?view= wins over the remembered preference).
   if (!urlViewApplied) {
@@ -10241,7 +10389,7 @@ function diagnosticsCoverageHtml(data, model) {
     meta.push('<span class="diag-meta-item"><b>Scope</b> ' + esc(String(assessment.scopeKind || "UNKNOWN")) + "</span>");
   }
   const outcomeList = model.checks.map((c) => c.outcome).filter(Boolean);
-  return '<section class="diag-coverage" aria-label="Assessment coverage">' +
+  return '<section class="diag-coverage" id="diag-sec-coverage" aria-label="Assessment coverage">' +
     '<div class="diag-coverage-head"><h2>All checks</h2>' +
     '<span class="diag-coverage-sub">' + esc(String(model.totalChecks)) + " diagnostic check" + (model.totalChecks === 1 ? "" : "s") +
     " · " + esc(String(actualOutcomes)) + " outcomes in report</span></div>" +
@@ -10254,8 +10402,11 @@ function diagnosticsCoverageHtml(data, model) {
     "</section>";
 }
 
-function diagnosticsOutcomesHtml(model, filtered, selected) {
-  let html = '<section class="diag-section diag-outcomes" aria-label="Check outcomes">' +
+function diagnosticsOutcomesHtml(model, filtered, selected, opts = {}) {
+  const filtering = !!(String(opts.query || "").trim() ||
+    (opts.severity && opts.severity !== "all") ||
+    (opts.outcome && opts.outcome !== "all"));
+  let html = '<section class="diag-section diag-outcomes" id="diag-sec-outcomes" aria-label="Check outcomes">' +
     '<div class="diag-sec-head"><h2>Check outcomes</h2>' +
     '<span class="diag-sec-sub">how each check ran — non-PASS is not always a failure</span>' +
     '<span class="diag-sec-count">' + esc(String(filtered.checks.length)) + " of " + esc(String(model.checks.length)) + " checks</span></div>";
@@ -10265,9 +10416,11 @@ function diagnosticsOutcomesHtml(model, filtered, selected) {
     html += '<div class="diag-empty">No checks match the current search or filters.</div>';
   } else {
     for (const group of filtered.groups) {
-      html += '<div class="diag-group" data-category="' + esc(group.category) + '">' +
-        '<div class="diag-group-head"><span class="diag-group-ic" aria-hidden="true">' + catIcon(group.category, 12) + "</span>" +
-        "<span>" + esc(group.label) + '</span><span class="diag-group-n">' + esc(String(group.checks.length)) + "</span></div>" +
+      const hasAttention = group.checks.some((c) => !["PASS", "SKIPPED", "NOT_APPLICABLE"].includes(c.state));
+      const open = filtering || hasAttention || filtered.groups.length === 1;
+      html += '<details class="diag-group" data-category="' + esc(group.category) + '"' + (open ? " open" : "") + ">" +
+        '<summary class="diag-group-head"><span class="diag-group-ic" aria-hidden="true">' + catIcon(group.category, 12) + "</span>" +
+        "<span>" + esc(group.label) + '</span><span class="diag-group-n">' + esc(String(group.checks.length)) + "</span></summary>" +
         '<div class="diag-outcome-list">';
       for (const check of group.checks) {
         const comp = diagnosticCompleteness(check.outcome);
@@ -10303,7 +10456,7 @@ function diagnosticsOutcomesHtml(model, filtered, selected) {
           "</div>" +
         "</div>";
       }
-      html += "</div></div>";
+      html += "</div></details>";
     }
   }
   return html + "</section>";
@@ -10347,7 +10500,7 @@ function diagFindingRowHtml(f, model, selected) {
 
 function diagnosticsFindingsHtml(data, model, filtered, opts, selected) {
   const count = filtered.findings.length;
-  let html = '<section class="diag-section diag-findings" aria-label="Findings">' +
+  let html = '<section class="diag-section diag-findings" id="diag-sec-findings" aria-label="Findings">' +
     '<div class="diag-sec-head"><h2>Findings</h2>' +
     '<span class="diag-sec-sub">problems found on this machine</span>' +
     '<span class="diag-sec-count">' + esc(String(count)) + " of " + esc(String(model.findings.length)) + " findings</span></div>";
@@ -10378,10 +10531,16 @@ function diagnosticsHtml(data, catalog, opts = {}) {
   const model = buildDiagnosticModel(data, catalog);
   const filtered = filterDiagnosticModel(model, opts);
   const selected = opts.selected || null;
-  return diagnosticsCoverageHtml(data, model) +
+  const jumpNav = viewJumpNavHtml([
+    { id: "diag-sec-coverage", label: "Coverage" },
+    { id: "diag-sec-findings", label: "Findings" },
+    { id: "diag-sec-outcomes", label: "Check outcomes" },
+  ], "Diagnostics sections");
+  return jumpNav +
+    diagnosticsCoverageHtml(data, model) +
     '<div class="diag-columns">' +
       diagnosticsFindingsHtml(data, model, filtered, opts, selected) +
-      diagnosticsOutcomesHtml(model, filtered, selected) +
+      diagnosticsOutcomesHtml(model, filtered, selected, opts) +
     "</div>";
 }
 
@@ -10779,7 +10938,8 @@ function obsFormatIsoShort(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return null;
   const p = (n) => String(n).padStart(2, "0");
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate()) + " " +
+    p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()) + ":" + p(d.getUTCSeconds()) + " UTC";
 }
 
 function obsTelemetryEffectiveStatus(telemetry) {
@@ -10887,16 +11047,16 @@ function obsFindingsEmptyText(checks, findings) {
   return "No findings attached, but check completeness is not confirmed — not a clean result.";
 }
 
-function obsFindingsSectionHtml(title, findings, checks, kind) {
+function obsFindingsSectionHtml(title, findings, checks, kind, opts = {}) {
   const body = findings && findings.length
     ? obsFindingRowsHtml(findings, kind)
     : '<div class="obs-empty warn">' + esc(obsFindingsEmptyText(checks, findings)) + "</div>";
-  return '<section class="obs-panel obs-findings-section" aria-label="' + esc(title) + '">' +
+  return '<section class="obs-panel obs-findings-section"' + (opts.id ? ' id="' + esc(opts.id) + '"' : "") + ' aria-label="' + esc(title) + '">' +
     '<div class="obs-sec-head"><h2>' + esc(title) + '</h2><span class="obs-sec-count">' + esc(String((findings || []).length)) +
     " finding" + ((findings || []).length === 1 ? "" : "s") + "</span></div>" + body + "</section>";
 }
 
-function obsCheckCoverageHtml(checks, kind) {
+function obsCheckCoverageHtml(checks, kind, id) {
   if (!Array.isArray(checks) || checks.length === 0) return "";
   const rows = checks.map((c) => {
     const state = c.outcome && c.outcome.state ? c.outcome.state : "UNKNOWN";
@@ -10908,7 +11068,7 @@ function obsCheckCoverageHtml(checks, kind) {
       (reasons ? '<span class="obs-check-reasons">' + esc(reasons) + "</span>" : "") +
     "</button>";
   }).join("");
-  return '<details class="obs-coverage"><summary>Check coverage <span class="obs-cap-note">· ' + esc(String(checks.length)) + " checks</span></summary>" +
+  return '<details class="obs-coverage"' + (id ? ' id="' + esc(id) + '"' : "") + '><summary>Check coverage <span class="obs-cap-note">· ' + esc(String(checks.length)) + " checks</span></summary>" +
     '<div class="obs-check-list">' + rows + "</div></details>";
 }
 
@@ -11590,7 +11750,7 @@ function perfBarHtml(pct, tone) {
 }
 
 function perfFindingsHtml(model) {
-  return obsFindingsSectionHtml("Performance findings", model.findings, model.checks, "perf");
+  return obsFindingsSectionHtml("Performance findings", model.findings, model.checks, "perf", { id: "perf-sec-findings" });
 }
 
 function perfPressureResourceHtml(label, res) {
@@ -11615,7 +11775,7 @@ function perfPressurePanelHtml(pressure) {
   const body = perfPressureResourceHtml("CPU", pressure.cpu) +
     perfPressureResourceHtml("Memory", pressure.memory) +
     perfPressureResourceHtml("I/O", pressure.io);
-  return '<section class="obs-panel perf-pressure" aria-label="Pressure stall information">' +
+  return '<section class="obs-panel perf-pressure" id="perf-sec-pressure" aria-label="Pressure stall information">' +
     '<div class="obs-sec-head"><h2>Pressure (PSI)</h2><span class="obs-sec-sub">' +
       esc(pressure.status === "available" ? "available" : obsStatusSummaryText(pressure.status, pressure.reason)) +
       " · " + esc(pressure.source || "proc:/proc/pressure") + "</span></div>" +
@@ -11873,7 +12033,7 @@ function buildPerformanceHtml(model) {
       maxGpu && maxGpu.pct >= 90 ? "warn" : null);
   }
 
-  const metricCards = '<section class="perf-metrics" aria-label="Resource snapshot">' + cpuCard + memCard + swapCard + tempCard + diskCard + gpuCard + "</section>";
+  const metricCards = '<section class="perf-metrics" id="perf-sec-metrics" aria-label="Resource snapshot">' + cpuCard + memCard + swapCard + tempCard + diskCard + gpuCard + "</section>";
 
   /* Memory & OOM panel */
   const consumerRows = mem.topConsumers.length
@@ -11918,7 +12078,7 @@ function buildPerformanceHtml(model) {
         (tp.memory.swap.status !== "available" ? " · " + esc(obsStatusSummaryText(tp.memory.swap.status, tp.memory.swap.reason)) : "") +
         "</div>" : "")
     : "";
-  const memoryPanel = '<section class="obs-panel perf-memory" aria-label="Memory and OOM">' +
+  const memoryPanel = '<section class="obs-panel perf-memory" id="perf-sec-memory" aria-label="Memory and OOM">' +
     '<div class="obs-sec-head"><h2>Memory &amp; OOM</h2><span class="obs-sec-sub">snapshot · kernel log evidence is bounded to the check window</span></div>' +
     '<div class="perf-two-col">' +
       '<div class="perf-breakdown">' +
@@ -11970,7 +12130,7 @@ function buildPerformanceHtml(model) {
     ? '<div class="perf-meta-line muted">Capacity source: ' + esc(tp.storage.capacity.source || "cmd:df -P -B1") +
       (tp.storage.capacity.status !== "available" ? " · " + esc(obsStatusSummaryText(tp.storage.capacity.status, tp.storage.capacity.reason)) : "") + "</div>"
     : "";
-  const storagePanel = '<section class="obs-panel perf-storage" aria-label="Storage and filesystems">' +
+  const storagePanel = '<section class="obs-panel perf-storage" id="perf-sec-storage" aria-label="Storage and filesystems">' +
     '<div class="obs-sec-head"><h2>Storage &amp; filesystems</h2><span class="obs-sec-sub">' + esc(storageSub) + "</span></div>" +
     storageBody + storageSource +
     '<div class="perf-storage-meta">' + inodeHtml + cacheHtml + storageIoHtml +
@@ -11994,25 +12154,35 @@ function buildPerformanceHtml(model) {
       thermal.sensors.map((s) => '<span class="perf-sensor">' + esc(s.label) + " · <b>" + esc(Number(s.celsius).toFixed(1)) + "°C</b></span>").join("") + "</div>"
     : "";
   const gpuTelemetryHtml = tp && tp.gpu ? perfGpuTelemetryHtml(tp.gpu) : "";
-  const diagnosticsPanel = '<section class="obs-panel perf-diagnostics" aria-label="Additional performance diagnostics">' +
+  const diagnosticsPanel = '<section class="obs-panel perf-diagnostics" id="perf-sec-diagnostics" aria-label="Additional performance diagnostics">' +
     '<div class="obs-sec-head"><h2>Thermal, GPU &amp; supporting checks</h2><span class="obs-sec-sub">observed outcomes</span></div>' +
     '<div class="perf-diag-grid">' + diagCards + "</div>" +
     thermalSensorHtml + gpuTelemetryHtml + "</section>";
 
   const telemetryMeta = telemetry ? obsTelemetryMetaHtml(telemetry, "performance") : "";
   const pressurePanel = tp && tp.pressure ? perfPressurePanelHtml(tp.pressure) : "";
+  const jumpItems = [
+    { id: "perf-sec-metrics", label: "Metrics" },
+    ...(pressurePanel ? [{ id: "perf-sec-pressure", label: "Pressure" }] : []),
+    { id: "perf-sec-memory", label: "Memory & OOM" },
+    { id: "perf-sec-storage", label: "Storage" },
+    { id: "perf-sec-diagnostics", label: "Diagnostics" },
+    { id: "perf-sec-findings", label: "Findings" },
+    { id: "perf-sec-coverage", label: "Coverage" },
+  ];
 
   return '<div class="obs-layout kind-performance" id="perf-layout">' +
     '<div class="obs-main">' +
       model.snapshot +
       telemetryMeta +
+      viewJumpNavHtml(jumpItems, "Performance sections") +
       metricCards +
       '<div class="perf-notice">Snapshot diagnostics are point-in-time readings from this report — not continuous monitoring. Missing values are shown as <b>Not reported</b>, never zero.</div>' +
       pressurePanel +
       memoryPanel +
       '<div class="perf-lower-grid">' + storagePanel + diagnosticsPanel + "</div>" +
       perfFindingsHtml(model) +
-      obsCheckCoverageHtml(model.checks, "performance") +
+      obsCheckCoverageHtml(model.checks, "performance", "perf-sec-coverage") +
       obsCapabilitiesHtml(model.capabilities) +
     "</div>" +
     '<aside id="perfdetail" class="obs-detail" hidden aria-live="polite" aria-label="Performance detail" tabindex="-1"></aside>' +
@@ -12532,7 +12702,7 @@ function netTelemetryTrafficPanel(tn) {
       '<td><span class="obs-tel-status status-' + esc(trafficStatus) + '">' + esc(statusText) + "</span></td>" +
     "</tr>";
   }).join("");
-  return '<section class="obs-panel net-traffic" aria-label="Network traffic and link">' +
+  return '<section class="obs-panel net-traffic" id="net-sec-traffic" aria-label="Network traffic and link">' +
     '<div class="obs-sec-head"><h2>Traffic &amp; link</h2><span class="obs-sec-sub">RX/TX counters and interval rates · ' +
       esc(obsStatusSummaryText(section.status || "unavailable", section.reason) || (items.length + " interfaces")) + "</span></div>" +
     '<div class="obs-table-wrap" tabindex="0" role="region" aria-label="Network traffic and link table"><table class="obs-table net-traffic-table"><thead><tr>' +
@@ -12680,7 +12850,7 @@ function buildNetworkHtml(model) {
       tone: obsStatusTone(tl.status),
     };
   }
-  const summaryHtml = '<section class="net-summary" aria-label="Connectivity summary">' +
+  const summaryHtml = '<section class="net-summary" id="net-sec-summary" aria-label="Connectivity summary">' +
     summaryTiles.map((t) =>
       '<article class="net-summary-tile' + (t.tone ? " tone-" + esc(t.tone) : "") + '" data-net-summary="' + esc(t.id) + '">' +
         '<div class="net-summary-k"><span class="net-dot" aria-hidden="true"></span>' + esc(t.label) + "</div>" +
@@ -12689,7 +12859,7 @@ function buildNetworkHtml(model) {
       "</article>").join("") + "</section>";
 
   const flowHtml = route
-    ? '<section class="obs-panel net-flow-panel" aria-label="Default route path">' +
+    ? '<section class="obs-panel net-flow-panel" id="net-sec-route" aria-label="Default route path">' +
       '<div class="obs-sec-head"><h2>Route path</h2><span class="obs-sec-sub">derived from the reported default route · not a live topology</span></div>' +
       '<div class="net-flow">' +
         '<div class="net-node"><span class="net-node-k">This host</span><span class="net-node-v">' + esc(route.src || "source address not reported") + "</span></div>" +
@@ -12704,7 +12874,7 @@ function buildNetworkHtml(model) {
     const ifHead = tn.interfaces.status === "available"
       ? String(model.interfaces.length) + " reported · " + (tn.interfaces.source || "sysfs:/sys/class/net")
       : obsStatusSummaryText(tn.interfaces.status || "unavailable", tn.interfaces.reason) + (tn.interfaces.source ? " · " + tn.interfaces.source : "");
-    interfacesPanel = '<section class="obs-panel net-interfaces" aria-label="Network interfaces">' +
+    interfacesPanel = '<section class="obs-panel net-interfaces" id="net-sec-interfaces" aria-label="Network interfaces">' +
       '<div class="obs-sec-head"><h2>Interfaces</h2><span class="obs-sec-sub">' + esc(ifHead) + "</span></div>" +
       '<div class="net-iface-gridwrap">' + netTelemetryInterfaceCards(tn) + "</div></section>";
   } else {
@@ -12725,13 +12895,13 @@ function buildNetworkHtml(model) {
     } else {
       ifaceCards = '<div class="obs-empty">No interface details are present in this report. ' + esc(model.routeNote || "") + "</div>";
     }
-    interfacesPanel = '<section class="obs-panel net-interfaces" aria-label="Network interfaces">' +
+    interfacesPanel = '<section class="obs-panel net-interfaces" id="net-sec-interfaces" aria-label="Network interfaces">' +
       '<div class="obs-sec-head"><h2>Interfaces</h2><span class="obs-sec-sub">' + esc(String(model.interfaces.length)) + ' reported</span></div>' +
       '<div class="net-iface-gridwrap">' + ifaceCards + "</div></section>";
   }
   const trafficPanel = tn ? netTelemetryTrafficPanel(tn) : "";
 
-  const dnsPanel = '<section class="obs-panel net-dns" aria-label="DNS resolver">' +
+  const dnsPanel = '<section class="obs-panel net-dns" id="net-sec-dns" aria-label="DNS resolver">' +
     '<div class="obs-sec-head"><h2>DNS</h2><span class="obs-sec-sub">' +
       esc(td ? "resolution result · configured resolvers from /etc/resolv.conf" : "resolution result · resolver config not in report") +
     "</span></div>" +
@@ -12748,7 +12918,7 @@ function buildNetworkHtml(model) {
 
   let routingPanel;
   if (tr) {
-    routingPanel = '<section class="obs-panel net-routing" aria-label="Routing table">' +
+    routingPanel = '<section class="obs-panel net-routing" id="net-sec-routing" aria-label="Routing table">' +
       '<div class="obs-sec-head"><h2>Routing</h2><span class="obs-sec-sub">' +
         esc("telemetry routing table · " + (tr.status === "available" ? "from ip route" : obsStatusSummaryText(tr.status, tr.reason))) +
       "</span></div>" +
@@ -12772,7 +12942,7 @@ function buildNetworkHtml(model) {
     } else {
       routeBody = '<div class="obs-empty">Routing table is not included in this report' + (model.routeNote ? " — " + esc(model.routeNote) : ".") + "</div>";
     }
-    routingPanel = '<section class="obs-panel net-routing" aria-label="Routing table">' +
+    routingPanel = '<section class="obs-panel net-routing" id="net-sec-routing" aria-label="Routing table">' +
       '<div class="obs-sec-head"><h2>Routing</h2><span class="obs-sec-sub">reported default route only</span></div>' +
       routeBody +
       '<div class="obs-muted net-footnote">The report exposes the default route, not the full routing table.</div>' +
@@ -12781,7 +12951,7 @@ function buildNetworkHtml(model) {
 
   let portsPanel;
   if (tl) {
-    portsPanel = '<section class="obs-panel net-ports" aria-label="Listening sockets">' +
+    portsPanel = '<section class="obs-panel net-ports" id="net-sec-ports" aria-label="Listening sockets">' +
       '<div class="obs-sec-head"><h2>Listening sockets</h2><span class="obs-sec-sub">' +
         esc(tl.status === "available" ? "TCP & UDP · scope classified" : obsStatusSummaryText(tl.status || "unavailable", tl.reason)) +
       "</span></div>" +
@@ -12808,13 +12978,13 @@ function buildNetworkHtml(model) {
       portsBody += '<div class="net-panel-detail">' + esc(model.ports.note || "") + "</div>";
       portsBody += '<div class="obs-muted net-footnote">A non-loopback listener is not proof of public reachability; external reachability is not tested by LinVisor.</div>';
     }
-    portsPanel = '<section class="obs-panel net-ports" aria-label="Listening services">' +
+    portsPanel = '<section class="obs-panel net-ports" id="net-sec-ports" aria-label="Listening services">' +
       '<div class="obs-sec-head"><h2>Listening services</h2><span class="obs-sec-sub">' + esc(model.ports.label) + "</span></div>" +
       portsBody +
     "</section>";
   }
 
-  const miscPanel = '<section class="obs-panel net-misc" aria-label="Time and WiFi diagnostics">' +
+  const miscPanel = '<section class="obs-panel net-misc" id="net-sec-misc" aria-label="Time and WiFi diagnostics">' +
     '<div class="obs-sec-head"><h2>Time &amp; wireless</h2><span class="obs-sec-sub">observed check results</span></div>' +
     '<div class="net-diag-grid">' +
       '<article class="net-diag"><div class="net-diag-k">Time synchronization</div><div class="net-diag-v">' + esc(model.ntp.label) + "</div>" +
@@ -12828,10 +12998,23 @@ function buildNetworkHtml(model) {
     "</div></section>";
 
   const telemetryMeta = telemetry ? obsTelemetryMetaHtml(telemetry, "network") : "";
+  const jumpItems = [
+    { id: "net-sec-summary", label: "Summary" },
+    ...(flowHtml ? [{ id: "net-sec-route", label: "Route" }] : []),
+    { id: "net-sec-interfaces", label: "Interfaces" },
+    ...(trafficPanel ? [{ id: "net-sec-traffic", label: "Traffic" }] : []),
+    { id: "net-sec-dns", label: "DNS" },
+    { id: "net-sec-routing", label: "Routing" },
+    { id: "net-sec-ports", label: "Sockets" },
+    { id: "net-sec-misc", label: "Time & WiFi" },
+    { id: "net-sec-findings", label: "Findings" },
+    { id: "net-sec-coverage", label: "Coverage" },
+  ];
   return '<div class="obs-layout kind-network" id="net-layout">' +
     '<div class="obs-main">' +
       model.snapshot +
       telemetryMeta +
+      viewJumpNavHtml(jumpItems, "Network sections") +
       summaryHtml +
       flowHtml +
       interfacesPanel +
@@ -12839,8 +13022,8 @@ function buildNetworkHtml(model) {
       '<div class="net-two-col">' + dnsPanel + routingPanel + "</div>" +
       portsPanel +
       miscPanel +
-      obsFindingsSectionHtml("Network findings", model.findings, model.checks, "net") +
-      obsCheckCoverageHtml(model.checks, "network") +
+      obsFindingsSectionHtml("Network findings", model.findings, model.checks, "net", { id: "net-sec-findings" }) +
+      obsCheckCoverageHtml(model.checks, "network", "net-sec-coverage") +
       obsCapabilitiesHtml(model.capabilities) +
     "</div>" +
     '<aside id="netdetail" class="obs-detail" hidden aria-live="polite" aria-label="Network detail" tabindex="-1"></aside>' +
@@ -14326,6 +14509,21 @@ function renderStatusMessage(findings) {
   return { headline, sublabel, level, high, med, inf };
 }
 
+function withheldReasonText(data) {
+  const counts = data && data.assessment && data.assessment.counts && typeof data.assessment.counts === "object"
+    ? data.assessment.counts : {};
+  const bits = [];
+  for (const [key, label] of [["partial", "partial"], ["unavailable", "unavailable"], ["error", "error"], ["timeout", "timeout"]]) {
+    const n = Number(counts[key]);
+    if (Number.isFinite(n) && n > 0) bits.push(n + " " + label);
+  }
+  if (bits.length) return bits.join(" \u00b7 ");
+  const reasons = Array.isArray(data && data.scoreReasons)
+    ? data.scoreReasons.map((r) => typeof r === "string" ? r : r && r.code).filter(Boolean)
+    : [];
+  return reasons.join(" \u00b7 ");
+}
+
 function renderStatus(data) {
   const { findings = [], system = {} } = data;
   const ver = (data.version || "").replace(/^v/, "");
@@ -14344,16 +14542,18 @@ function renderStatus(data) {
   const completeAssessment = assessmentComplete(data);
   const authoritative = scorePresent && completeAssessment;
   const hasScore = scorePresent && typeof data.score === "number";
+  const reasonCodes = Array.isArray(data.scoreReasons) && data.scoreReasons.length
+    ? data.scoreReasons.map((r) => typeof r === "string" ? r : r && r.code).filter(Boolean)
+    : [];
+  const scoreLabel = data.scoreStatus
+    ? String(data.scoreStatus).toLowerCase()
+    : (hasScore ? "legacy/unverified" : "unavailable");
+  const withheldReason = !authoritative ? withheldReasonText(data) : "";
   if (!authoritative) {
     msg.headline = "Assessment " + String(data.assessment && data.assessment.status ? data.assessment.status : "unavailable").toLowerCase();
-    const reasonCodes = Array.isArray(data.scoreReasons) && data.scoreReasons.length
-      ? " · " + data.scoreReasons.map((r) => typeof r === "string" ? r : r && r.code).filter(Boolean).join(", ")
-      : "";
-    const scoreLabel = data.scoreStatus
-      ? String(data.scoreStatus).toLowerCase()
-      : (hasScore ? "legacy/unverified" : "unavailable");
     msg.sublabel = "Score " + scoreLabel + " — " +
-      String(data.assessment?.coverage || "unknown").toLowerCase() + " evidence" + reasonCodes;
+      String(data.assessment?.coverage || "unknown").toLowerCase() + " evidence" +
+      (reasonCodes.length ? " · " + reasonCodes.join(", ") : "");
   }
   const { headline, sublabel } = msg;
 
@@ -14396,6 +14596,10 @@ function renderStatus(data) {
         ? '<b>' + high + "</b> high · <b>" + med + "</b> medium" + (inf ? " · " + inf + " info" : "")
         : esc(sublabel)) +
     "</div>" +
+    (!authoritative
+      ? '<div class="sr-reason" title="' + esc(reasonCodes.join(", ") || withheldReason || "assessment incomplete") + '">' +
+          esc(withheldReason || ("Score " + scoreLabel)) + "</div>"
+      : "") +
     '<div class="sr-meta">' +
       chips +
       '<span id="hero-spark" class="chip-trend" hidden></span>' +

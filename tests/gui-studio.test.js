@@ -237,6 +237,37 @@ test("history: timeline classifies comparable, incomplete, withheld and incompat
   assert.ok(!html.includes('data-history-kind="comparable" data-history-run'), "comparable chip is summary only");
 });
 
+test("history: timeline paginates long histories and filters by comparability", () => {
+  const s = makeSandbox();
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    ...INCOMPLETE,
+    at: new Date(Date.UTC(2026, 11, 1 + i, 10, 0, 0)).toISOString(),
+  }));
+  const html = call(s, `historyTimelineHtml(${JSON.stringify(many)}, [], null, { pageSize: 10 })`);
+  assert.equal((html.match(/<li class="hs-item/g) || []).length, 10, "default view is capped to one page");
+  assert.match(html, /Showing <b>10<\/b> of <b>25<\/b>/);
+  assert.match(html, /data-history-more="10"/);
+  assert.match(html, /15 hidden/);
+  assert.match(html, /data-history-filter="all" aria-pressed="true"/);
+  assert.equal((html.match(/data-history-filter="incomplete"/g) || []).length, 1, "summary filter chip appears once");
+  assert.equal((html.match(/<li class="hs-item hs-kind-incomplete"/g) || []).length, 10, "visible cards are one page");
+
+  const expanded = call(s, `historyTimelineHtml(${JSON.stringify(many)}, [], null, { pageSize: 10, visible: 25 })`);
+  assert.equal((expanded.match(/<li class="hs-item/g) || []).length, 25);
+  assert.match(expanded, /data-history-collapse="1"/);
+  assert.doesNotMatch(expanded, /data-history-more/);
+
+  const filtered = call(s, `historyTimelineHtml(${JSON.stringify(many)}, [], null, { filter: "incomplete" })`);
+  assert.match(filtered, /data-history-filter="incomplete" aria-pressed="true"/);
+  assert.match(filtered, /Showing <b>10<\/b> of <b>25<\/b> incomplete runs/);
+  assert.equal((filtered.match(/<li class="hs-item/g) || []).length, 10);
+
+  const empty = call(s, `historyTimelineHtml(${JSON.stringify(many)}, [], null, { filter: "withheld" })`);
+  assert.equal((empty.match(/<li class="hs-item/g) || []).length, 0);
+  assert.match(empty, /No runs match this filter/);
+  assert.match(empty, /data-history-filter="withheld" aria-pressed="true"/);
+});
+
 test("history comparability: findings diff is never inferred from incomplete assessments or missing identity", () => {
   const s = makeSandbox();
   const diff = (run, prev) => JSON.parse(call(s, `JSON.stringify(historyRunDiff(${JSON.stringify(run)}, ${JSON.stringify(prev)}))`));

@@ -316,9 +316,21 @@ function hsComputeDiffs(rawRuns) {
   return out;
 }
 
-function historyTimelineHtml(rawRuns, comparableRuns, meta) {
+const HS_HISTORY_PAGE_SIZE = 10;
+const HS_HISTORY_KINDS = ["all", "comparable", "incomplete", "withheld", "incompatible"];
+let hsHistoryFilter = "all";
+let hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+let hsHistoryRunCount = -1;
+let hsLastRawRuns = [];
+let hsLastComparableRuns = [];
+let hsLastHistoryMeta = null;
+
+function historyTimelineHtml(rawRuns, comparableRuns, meta, opts = {}) {
   const runs = hsList(rawRuns);
   if (!runs.length) return "";
+  const filter = HS_HISTORY_KINDS.includes(opts.filter) ? opts.filter : "all";
+  const pageSize = Number.isInteger(opts.pageSize) && opts.pageSize > 0 ? opts.pageSize : HS_HISTORY_PAGE_SIZE;
+  const visible = Number.isInteger(opts.visible) && opts.visible > 0 ? opts.visible : pageSize;
   const comparableKeys = hsComparableKeys(comparableRuns);
   const classes = runs.map((r) => historyRunClass(r, comparableKeys));
   const counts = { comparable: 0, incomplete: 0, withheld: 0, incompatible: 0 };
@@ -328,17 +340,23 @@ function historyTimelineHtml(rawRuns, comparableRuns, meta) {
   for (let i = runs.length - 1; i >= 0; i -= 1) {
     if (hsList(runs[i].findings).length > 0) { latestFindingIdx = i; break; }
   }
+  const filterLabel = { all: "All", comparable: "Comparable", incomplete: "Incomplete", withheld: "Withheld", incompatible: "Incompatible" };
   const summaryChips = [
-    ["comparable", "Comparable", counts.comparable],
-    ["incomplete", "Incomplete", counts.incomplete],
-    ["withheld", "Withheld", counts.withheld],
-    ["incompatible", "Incompatible", counts.incompatible],
-  ].map(([kind, label, n]) =>
-    '<span class="hs-chip hs-chip-' + kind + '" data-history-kind="' + kind + '"><span class="hs-chip-dot" aria-hidden="true"></span>' +
-    esc(label) + ' <b>' + n + "</b></span>"
-  ).join("");
-  const cards = [];
+    ['<button type="button" class="hs-chip hs-chip-all' + (filter === "all" ? " active" : "") + '" data-history-filter="all" aria-pressed="' + (filter === "all" ? "true" : "false") + '">All <b>' + runs.length + "</b></button>", "all", "All", runs.length],
+    ...["comparable", "incomplete", "withheld", "incompatible"].map((kind) => [
+      '<button type="button" class="hs-chip hs-chip-' + kind + (filter === kind ? " active" : "") + '" data-history-kind="' + kind +
+        '" data-history-filter="' + kind + '" aria-pressed="' + (filter === kind ? "true" : "false") + '">' +
+        '<span class="hs-chip-dot" aria-hidden="true"></span>' + esc(filterLabel[kind]) + ' <b>' + counts[kind] + "</b></button>",
+      kind, filterLabel[kind], counts[kind],
+    ]),
+  ].map(([html]) => html).join("");
+  const filteredIndices = [];
   for (let i = runs.length - 1; i >= 0; i -= 1) {
+    if (filter === "all" || classes[i].kind === filter) filteredIndices.push(i);
+  }
+  const shownIndices = filteredIndices.slice(0, visible);
+  const cards = [];
+  for (const i of shownIndices) {
     const run = runs[i];
     const cls = classes[i];
     const diff = diffs.get(i);
@@ -375,21 +393,79 @@ function historyTimelineHtml(rawRuns, comparableRuns, meta) {
     counts.incompatible + ' incompatible">' +
     compSeg("comparable", counts.comparable) + compSeg("incomplete", counts.incomplete) +
     compSeg("withheld", counts.withheld) + compSeg("incompatible", counts.incompatible) + "</div>";
+  const rangeText = filteredIndices.length
+    ? " Showing <b>" + shownIndices.length + "</b> of <b>" + filteredIndices.length + "</b>" +
+      (filter === "all" ? " stored run" + (filteredIndices.length === 1 ? "" : "s") : " " + esc(filterLabel[filter]).toLowerCase() + " run" + (filteredIndices.length === 1 ? "" : "s")) + "."
+    : "";
+  let timelineBody;
+  if (cards.length) {
+    timelineBody = '<ol class="hs-timeline" aria-label="Assessment timeline">' + cards.join("") + "</ol>";
+  } else {
+    timelineBody = '<div class="hist-empty hist-state is-incompatible"><div class="hist-state-kicker">No runs match this filter</div>' +
+      "No stored runs are classified as <b>" + esc(filterLabel[filter]) + "</b>. Choose another filter or All to see the stored timeline.</div>";
+  }
+  let pager = "";
+  if (filteredIndices.length > pageSize) {
+    const remaining = filteredIndices.length - shownIndices.length;
+    if (remaining > 0) {
+      const step = Math.min(pageSize, remaining);
+      pager = '<button type="button" class="toolbtn hs-pager-btn" data-history-more="' + step + '">Show ' + step + ' more <span class="hs-pager-count">(' + remaining + " hidden)</span></button>";
+    } else {
+      pager = '<button type="button" class="toolbtn hs-pager-btn" data-history-collapse="1">Collapse to ' + pageSize + " runs</button>";
+    }
+  }
   return '<section class="hs-overview" aria-label="Assessment timeline summary">' +
       '<div class="hs-overview-head">' +
         '<div><div class="hs-kicker">Assessment timeline</div><h2 class="hs-title">Stored runs and comparability</h2></div>' +
-        '<div class="hs-chips">' + summaryChips + "</div>" +
+        '<div class="hs-chips" role="group" aria-label="Filter stored runs by comparability">' + summaryChips + "</div>" +
       "</div>" + compBar +
       '<p class="hs-note">Only comparable runs feed the score trend and deltas. Incomplete, withheld and incompatible runs stay in the record below; improvement, score deltas and new/resolved findings are never inferred from an incomplete assessment. ' +
-      "<b>" + runs.length + "</b> stored run" + (runs.length === 1 ? "" : "s") + " · newest first.</p>" +
+      "<b>" + runs.length + "</b> stored run" + (runs.length === 1 ? "" : "s") + " · newest first." + rangeText + "</p>" +
     "</section>" +
-    '<ol class="hs-timeline" aria-label="Assessment timeline">' + cards.join("") + "</ol>";
+    timelineBody +
+    (pager ? '<div class="hs-pager" aria-label="Timeline pagination">' + pager + "</div>" : "");
+}
+
+function bindHistoryTimeline(box) {
+  if (!box || box.__hsTimelineBound) return;
+  box.__hsTimelineBound = true;
+  if (typeof box.addEventListener !== "function") return;
+  box.addEventListener("click", (e) => {
+    const target = e.target && e.target.closest ? e.target.closest("[data-history-filter],[data-history-more],[data-history-collapse]") : null;
+    if (!target) return;
+    if (target.hasAttribute("data-history-filter")) {
+      const next = target.getAttribute("data-history-filter") || "all";
+      hsHistoryFilter = HS_HISTORY_KINDS.includes(next) ? next : "all";
+      hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+      renderHistoryTimeline(hsLastRawRuns, hsLastComparableRuns, hsLastHistoryMeta);
+      return;
+    }
+    if (target.hasAttribute("data-history-more")) {
+      const n = Number(target.getAttribute("data-history-more"));
+      hsHistoryVisible += Number.isFinite(n) && n > 0 ? n : HS_HISTORY_PAGE_SIZE;
+      renderHistoryTimeline(hsLastRawRuns, hsLastComparableRuns, hsLastHistoryMeta);
+      return;
+    }
+    if (target.hasAttribute("data-history-collapse")) {
+      hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+      renderHistoryTimeline(hsLastRawRuns, hsLastComparableRuns, hsLastHistoryMeta);
+    }
+  });
 }
 
 function renderHistoryTimeline(rawRuns, comparableRuns, meta) {
   const box = $("#history-timeline");
   if (!box) return;
-  const html = historyTimelineHtml(rawRuns, comparableRuns, meta);
+  const count = hsList(rawRuns).length;
+  if (count !== hsHistoryRunCount) {
+    hsHistoryRunCount = count;
+    hsHistoryVisible = HS_HISTORY_PAGE_SIZE;
+  }
+  hsLastRawRuns = rawRuns;
+  hsLastComparableRuns = comparableRuns;
+  hsLastHistoryMeta = meta;
+  bindHistoryTimeline(box);
+  const html = historyTimelineHtml(rawRuns, comparableRuns, meta, { filter: hsHistoryFilter, visible: hsHistoryVisible });
   box.innerHTML = html;
   box.hidden = !html;
 }

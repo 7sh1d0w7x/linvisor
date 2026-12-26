@@ -828,6 +828,24 @@ function telemetryNetworkReport(tel) {
   });
 }
 
+test("observability: snapshot times are explicit UTC and long workspaces expose section jumps", () => {
+  const s = makeSandbox();
+  assert.equal(call(s, 'obsFormatIsoShort("2026-12-17T10:00:00.000Z")'), "2026-12-17 10:00:00 UTC");
+  const perf = call(s, `performanceWorkspaceHtml(${JSON.stringify(basePerfReport({ findings: [FINDINGS.zram] }))})`);
+  assert.match(perf, /class="view-jump"/);
+  assert.match(perf, /10:00 UTC/);
+  for (const id of ["perf-sec-metrics", "perf-sec-memory", "perf-sec-storage", "perf-sec-diagnostics", "perf-sec-findings", "perf-sec-coverage"]) {
+    assert.ok(perf.includes(`id="${id}"`), `performance target ${id}`);
+    assert.ok(perf.includes(`data-jump-target="${id}"`), `performance jump ${id}`);
+  }
+  const net = call(s, `networkWorkspaceHtml(${JSON.stringify(networkReport())})`);
+  assert.match(net, /class="view-jump"/);
+  for (const id of ["net-sec-summary", "net-sec-route", "net-sec-interfaces", "net-sec-dns", "net-sec-routing", "net-sec-ports", "net-sec-misc", "net-sec-findings", "net-sec-coverage"]) {
+    assert.ok(net.includes(`id="${id}"`), `network target ${id}`);
+    assert.ok(net.includes(`data-jump-target="${id}"`), `network jump ${id}`);
+  }
+});
+
 test("telemetry: performance model, charts-free metrics and capabilities use structured snapshot", () => {
   const s = makeSandbox();
   const tel = richTelemetry();
