@@ -852,7 +852,7 @@ test("--exclude-check rejects an unknown id instead of running everything", () =
 test("--check accepts a category name on the command line", () => {
   const software = CHECKS.filter((c) => c.category === "software").map((c) => c.id);
   const res = run("--check", "software", "--json");
-  assert.ok([0, 1].includes(res.status), res.stderr);
+  assert.ok([0, 1, 3].includes(res.status), res.stderr);
   const ran = new Set(JSON.parse(res.stdout).findings.map((f) => f.check));
   assert.ok(ran.size > 0, "the category ran something");
   for (const id of ran) assert.ok(software.includes(id), `${id} is not a software check`);

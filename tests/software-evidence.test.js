@@ -26,6 +26,11 @@ import { collectReport } from "../src/cli.js";
 import { detectDistro } from "../src/distro.js";
 import { loadThresholds } from "../src/thresholds.js";
 
+// This replay must use the deterministic command map, never the shared cache:
+// a concurrent real CLI run can seed updates with a pending-updates finding.
+process.env.LINVISOR_UPDATES_TTL_MS = "0";
+process.env.LINUX_DOCTOR_UPDATES_TTL_MS = "0";
+
 const BATCH = {
   updates, ostree, snap, firmware, flatpak, reboot, packages, timers,
   journal, suspend, containers, containerdisk, crash,

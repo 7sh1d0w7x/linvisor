@@ -313,6 +313,6 @@ jobs:
           node bin/linvisor.js --list > /dev/null
           node bin/linvisor.js --schema | node -e '
             const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
-            if (s.title !== "linvisor report") throw new Error("schema changed");
+            if (s.title !== "LinVisor report") throw new Error("schema changed");
             console.log("ok: schema v" + s.properties.schemaVersion.const);
           '
