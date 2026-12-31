@@ -40,6 +40,10 @@ STATUS (`SCORE 77/100 = 100 −15 disk/full …`), pinned by tests so
 --plain           plain, tab-separated text — no colors/emoji, grep-friendly
 --summary         one-liner: score + severity counts + delta (for cron/scripts)
 --md <path>       save a share-ready Markdown report (IPs and home paths redacted)
+--client-report <path>  save a client-safe HTML audit report
+--client <name>   client label for --client-report
+--engagement <id> engagement/reference ID for --client-report
+--report-notice <text>  optional banner for --client-report (e.g. CONFIDENTIAL)
 --no-history      disable history recording for this run (or set LINVISOR_NO_HISTORY)
 --history-clear   clear stored run history
 --install-timer   install the user systemd timer (daily run + --notify, no sudo)
@@ -157,6 +161,57 @@ its stable code, evidence, and fix, plus what changed since the last run.
 Every text field goes through the same scrubbing as the support bundle (IPs,
 home paths, UIDs), so the file is safe to post publicly. Exit codes match the
 normal report.
+
+## Client audit report (`--client-report`)
+
+```bash
+linvisor --client-report audit.html \
+  --client "Acme Corp" --engagement "AUD-2027-001" \
+  --report-notice "CONFIDENTIAL — prepared for Acme Corp"
+```
+
+Saves a standalone, printable HTML audit deliverable built from the existing
+report model (the same checks, outcomes, findings and assessment as `--json`
+and `--html`; no separate diagnostics engine):
+
+- **Cover:** client, engagement, audit date (UTC), and scope (full/subset,
+  profile, system class, selected check count).
+- **Executive summary and system overview:** severity counts, verified vs
+  unverified findings, assessment status/coverage, and the diagnostic health
+  score only when it is authoritative (otherwise "Withheld"/"Unavailable" with
+  the reasons listed).
+- **Verified findings and unverified findings:** each finding shows its stable
+  code, severity, provenance badge, technical evidence, low-confidence warning
+  when applicable and suggested remediation. VERIFIED means the producing
+  check returned a complete audited outcome; it does not mean a fix was
+  applied. UNVERIFIED findings require analyst validation.
+- **Prioritized recommendations:** ordered by finding severity from the
+  findings' own fix text. LinVisor is read-only and does not apply or verify
+  remediation.
+- **Coverage, incomplete and unavailable checks:** assessment counts, per-check
+  outcomes, skipped/not-applicable checks, failed checks and incomplete
+  evidence. Skipped or incomplete checks are never presented as passed.
+- **Suggested next actions and limitations:** what to validate/re-run and the
+  report's scope limits. It is a point-in-time diagnostic, not a penetration
+  test, compliance certification, risk score or security guarantee.
+
+**Privacy:** this is a client-safe sharing artifact. Hostnames (including
+free-text mentions of the machine's hostname), the invoking account name,
+home-directory user segments (`/home`, `/var/home`, `/Users`), removable-media
+paths, UIDs, IP/MAC/UUID/serial identifiers, machine-ID-shaped values and
+recognized credentials/tokens (headers, URL userinfo, private keys, labelled
+environment/JSON/CLI secrets, common token prefixes) are redacted before
+rendering. Telemetry network identifiers are scrubbed or omitted. Client,
+engagement and notice labels pass through the same scrubber, and no raw report
+JSON is embedded in the HTML; all rendered values are HTML-escaped. Redaction
+is pattern-based and cannot prove every sensitive value is gone — review the
+file before sending it.
+
+The sample report at
+[`docs/examples/client-audit-report-sample.html`](examples/client-audit-report-sample.html)
+is generated from clearly synthetic data; it shows the full layout including
+an incomplete assessment with an unavailable check and an unverified finding.
+Regenerate it with `node scripts/generate-client-report-sample.mjs`.
 
 ## Shell completions
 

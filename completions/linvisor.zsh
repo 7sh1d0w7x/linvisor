@@ -20,6 +20,10 @@ _linvisor() {
     '--ai-local[use a local Ollama model, fully private]' \
     '--push=[post report to fleet server]:url:' \
     '--html=[save a standalone HTML report]:file:_files' \
+    '--client-report=[save a client-safe HTML audit report]:file:_files' \
+    '--client=[client name for --client-report]:name:' \
+    '--engagement=[engagement/reference ID for --client-report]:id:' \
+    '--report-notice=[optional notice banner for --client-report]:text:' \
     '--md=[save a share-ready Markdown report (redacted)]:file:_files' \
     '--compare=[diff against a previous JSON report]:file:_files' \
     '--severity=[only findings at this severity]:severity:(high medium info)' \

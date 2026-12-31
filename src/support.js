@@ -187,7 +187,7 @@ export function scrub(text, targets = null) {
     // (a dotfile, a log) stays useful for whoever reads the bundle.
     // /var/home covers the atomic distros (Fedora Silverblue, Bazzite);
     // /run/media and /media cover removable-media mount points.
-    .replace(/\/(home|Users)\/[^\/\s]+/g, "/$1/<user-redacted>")
+    .replace(/\/((?:var\/)?home|Users)\/[^\/\s]+/g, "/$1/<user-redacted>")
     .replace(/\/(run\/media|media)\/[^\/\s]+/g, "/$1/<user-redacted>")
     // Per-user runtime dirs are keyed by numeric UID, not name — still redact.
     .replace(/\/run\/user\/\d+/g, "/run/user/<uid-redacted>");
@@ -270,15 +270,66 @@ export function redactTelemetry(telemetry) {
 }
 
 /**
- * Full payload pass for --html (a share-shaped artifact): scrub every string
- * (IPs, home paths, credentials), replace the hostname, then apply the
- * telemetry-specific network-identifier redaction. Used by the CLI so tests
- * can exercise the exact same boundary without writing files.
+ * Full payload pass for --html / --client-report (share-shaped artifacts):
+ * scrub every string (IPs, home paths, credentials, known hostname/username),
+ * replace the hostname, then apply the telemetry-specific network-identifier
+ * redaction. Used by the CLI so tests can exercise the exact same boundary
+ * without writing files.
+ *
+ * `redaction` can supply explicit `{ hostname, username }` (deterministic
+ * tests/sample fixtures); otherwise the report's hostname and the local
+ * account name are used where safe (generic names and distro-name collisions
+ * stay untouched, matching the support-bundle rules).
  */
-export function scrubReportForShare(payload) {
-  const out = scrubDeep(payload);
+export function scrubReportForShare(payload, { redaction = null } = {}) {
+  if (!payload || typeof payload !== "object") return payload;
+  const system = payload.system && typeof payload.system === "object" ? payload.system : {};
+  const explicit = redaction && typeof redaction === "object" ? redaction : {};
+  const explicitHost = Object.prototype.hasOwnProperty.call(explicit, "hostname");
+  const explicitUser = Object.prototype.hasOwnProperty.call(explicit, "username");
+  let hostname = explicitHost ? explicit.hostname : system.hostname;
+  if (!explicitHost && !hostname) {
+    try { hostname = os.hostname(); } catch { /* none */ }
+  }
+  let username = explicitUser ? explicit.username : "";
+  const envNames = [];
+  if (!explicitUser) {
+    try { username = os.userInfo().username; } catch { /* no passwd entry */ }
+    for (const key of ["SUDO_USER", "USER", "LOGNAME"]) {
+      if (process.env[key]) envNames.push(process.env[key]);
+    }
+  }
+  const avoid = `${system.distro || ""} ${system.family || ""} ${system.atomicVariant || ""}`;
+  const targets = redactionTargets({ hostname, username, avoid });
+  const addUser = (name) => {
+    for (const u of redactionTargets({ username: name, avoid }).users) {
+      if (!targets.users.includes(u)) targets.users.push(u);
+    }
+  };
+  for (const name of envNames) addUser(name);
+  // A home path names its account even when the report came from another
+  // machine or ran under sudo. Redact that bare account name too, not just
+  // the /home/<user> segment.
+  for (const name of collectHomeUsernames(payload)) addUser(name);
+  const out = scrubDeep(payload, targets);
   if (out && out.system && typeof out.system === "object") out.system.hostname = "<hostname-redacted>";
   if (out && out.telemetry) out.telemetry = redactTelemetry(out.telemetry);
+  return out;
+}
+
+/** Collect bare usernames found in /home, /var/home and /Users paths. */
+function collectHomeUsernames(value, out = new Set()) {
+  if (typeof value === "string") {
+    const re = /\/(?:(?:var\/)?home|Users)\/([^/\s"'`<>]+)/g;
+    let m;
+    while ((m = re.exec(value))) {
+      if (m[1] && m[1] !== "<user-redacted>") out.add(m[1]);
+    }
+  } else if (Array.isArray(value)) {
+    for (const v of value) collectHomeUsernames(v, out);
+  } else if (value && typeof value === "object") {
+    for (const v of Object.values(value)) collectHomeUsernames(v, out);
+  }
   return out;
 }
 

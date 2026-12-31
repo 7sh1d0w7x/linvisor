@@ -8,6 +8,19 @@ versioning follows [SemVer](https://semver.org/).
 
 ### Added
 
+- **Client audit report (`--client-report <path>`):** standalone, printable,
+  client-safe HTML audit deliverable built from the existing report model
+  (`--json`/`--html`) with `--client`, `--engagement` and `--report-notice`
+  labels. Includes audit date/scope, executive summary, system overview,
+  separate VERIFIED and UNVERIFIED findings with technical evidence, prioritized
+  recommendations, coverage/incomplete/skipped checks, suggested next actions
+  and explicit limitations. Never treats skipped or incomplete outcomes as
+  passed, withholds the diagnostic score unless authoritative, escapes every
+  rendered value and embeds no raw report JSON. Sharing redaction now also
+  removes free-text hostname/username mentions (including account names
+  inferred from home paths), `/var/home/...` user segments, machine-ID-shaped
+  values and secrets in client/engagement/notice labels. Sample report at
+  `docs/examples/client-audit-report-sample.html` (clearly synthetic data).
 - **Structured performance and network telemetry (contract v1):** the report
   now carries an optional top-level `telemetry` snapshot with CPU utilization
   (from a valid two-sample `/proc/stat` interval), logical cores, load average,

@@ -63,6 +63,11 @@ which runs the real binary and compares emitted keys against
 - **`--html`** embeds the exact `--json` payload (`window.__DATA__`), so it
   inherits JSON parity by construction — whatever `--json` says, the static
   report says.
+- **`--client-report`** is a deliberately single-channel presentation of the
+  same `--json` payload for client delivery: it adds engagement metadata,
+  priority grouping and client-only redaction (hostname/username in free
+  text, machine-ID-shaped values, scrubbed metadata) without recomputing
+  findings, outcomes, assessment status or score.
 - **Dashboard score-breakdown display** lives in the sidebar's "Why this
   score" block: top-3 penalized findings as proportional bars (+`+N more`),
   rendered from the payload's `scoreBreakdown` — same rule as `nextAction`,

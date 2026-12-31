@@ -4,7 +4,7 @@
  * arguments, and value flags without a value are errors (exit 2) — a silent
  * typo like `--jsonn` must never quietly run a full report.
  */
-export const VALUE_FLAGS = new Set(["--check", "--exclude-check", "--ignore", "--ignore-code", "--ignore-add", "--ignore-remove", "--push", "--html", "--md", "--severity", "--compare", "--alert", "--heartbeat", "--interval", "--thresholds-set"]);
+export const VALUE_FLAGS = new Set(["--check", "--exclude-check", "--ignore", "--ignore-code", "--ignore-add", "--ignore-remove", "--push", "--html", "--md", "--client-report", "--client", "--engagement", "--report-notice", "--severity", "--compare", "--alert", "--heartbeat", "--interval", "--thresholds-set"]);
 export const BOOL_FLAGS = new Set(["--json", "--plain", "--web", "--ai", "--ai-local", "--list", "--plugins", "--schema", "--profile", "--ignore-list", "--ignore-list-json", "--summary", "--init", "--init-config", "--check-list", "--history-json", "--digest", "--thresholds-json", "--todo", "--self-test", "--license", "--daemon", "--support", "--no-history", "--fix", "--yes", "--interactive", "--notify", "--history-clear", "--install-timer", "--uninstall-timer", "--allow-private-endpoint", "--debug"]);
 
 export function parseArgs(argv) {
@@ -31,6 +31,10 @@ export function parseArgs(argv) {
     pushUrl: null,
     htmlPath: null,
     mdPath: null,
+    clientReportPath: null,
+    client: null,
+    engagement: null,
+    reportNotice: null,
     summary: false,
     init: false,
     initConfig: false,
@@ -78,6 +82,10 @@ export function parseArgs(argv) {
     else if (flag === "--push") out.pushUrl = val;
     else if (flag === "--html") out.htmlPath = val;
     else if (flag === "--md") out.mdPath = val;
+    else if (flag === "--client-report") out.clientReportPath = val;
+    else if (flag === "--client") out.client = val;
+    else if (flag === "--engagement") out.engagement = val;
+    else if (flag === "--report-notice") out.reportNotice = val;
     else if (flag === "--compare") out.comparePath = val;
     else if (flag === "--alert") out.alertUrl = val;
     else if (flag === "--heartbeat") out.heartbeatUrl = val;
@@ -96,6 +104,10 @@ export function parseArgs(argv) {
       : flag === "--ignore-remove" ? "fw-fanctrl"
       : flag === "--thresholds-set" ? '\'{"memory.warn":90}\''
       : flag === "--md" ? "report.md"
+      : flag === "--client-report" ? "client-audit-report.html"
+      : flag === "--client" ? "Acme-Corp"
+      : flag === "--engagement" ? "AUD-2027-001"
+      : flag === "--report-notice" ? "CONFIDENTIAL"
       : "fw-fanctrl";
 
   for (let i = 0; i < args.length; i += 1) {

@@ -56,16 +56,29 @@ for (const file of files) {
     // Replay through the real pipeline: applicability, atomic skips, ignore
     // rules and dedupe all run as they do on a live machine. system/profile are
     // injected from the fixture, so no real probe is executed.
-    const report = await collectReport({
-      checkIds: [],
-      checks: CHECKS,
-      ignorePatterns: [],
-      ignoreCodes: [],
-      thresholds: loadThresholds({}),
-      run: cassetteRun(fixture.commands),
-      system: fixture.system,
-      profile: { kind: fixture.system.kind },
-    });
+    //
+    // Freeze the clock to the fixture's capture day while replaying: checks
+    // such as backup/stale and crash compare recorded timestamps against
+    // Date.now(), so a fixture recorded weeks ago would otherwise decay into a
+    // false "stale timer" finding just because the suite ran later.
+    const realNow = Date.now;
+    const captureNow = Date.parse(`${fixture.captured}T23:59:59Z`);
+    Date.now = () => captureNow;
+    let report;
+    try {
+      report = await collectReport({
+        checkIds: [],
+        checks: CHECKS,
+        ignorePatterns: [],
+        ignoreCodes: [],
+        thresholds: loadThresholds({}),
+        run: cassetteRun(fixture.commands),
+        system: fixture.system,
+        profile: { kind: fixture.system.kind },
+      });
+    } finally {
+      Date.now = realNow;
+    }
 
     assert.deepEqual(report.checkErrors, [], `${file}: a check threw while replaying`);
 
