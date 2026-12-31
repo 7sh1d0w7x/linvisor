@@ -12,7 +12,6 @@ import {
   scrub,
   scrubFinding,
   scrubDeep,
-  scrubReportForShare,
   redactionTargets,
   PRIVACY_EXCLUDED,
   BUNDLE_HISTORY_LIMIT,
@@ -28,7 +27,6 @@ test("scrub: redacts IPv4 and IPv6 literals", () => {
 test("scrub: redacts home-directory usernames but keeps path context", () => {
   assert.equal(scrub("config at /home/alice/.config/linvisor/config.json"), "config at /home/<user-redacted>/.config/linvisor/config.json");
   assert.equal(scrub("/Users/bob/Library/Logs/app.log"), "/Users/<user-redacted>/Library/Logs/app.log");
-  assert.equal(scrub("/var/home/carol/.bashrc"), "/var/home/<user-redacted>/.bashrc");
   // /home itself (no user segment) is untouched; /run/user/<uid> is redacted.
   assert.equal(scrub("/home is a mountpoint"), "/home is a mountpoint");
   assert.equal(scrub("XDG_RUNTIME_DIR=/run/user/1000/bus"), "XDG_RUNTIME_DIR=/run/user/<uid-redacted>/bus");
@@ -206,32 +204,6 @@ test("scrub: the hostname and username are redacted wherever they appear", () =>
   // shares this function and has no os.hostname()).
   assert.equal(scrub("MY-LAPTOP-7X is up", targets), "<host-redacted> is up");
   assert.equal(scrub("systemd[1]: my-laptop-7x.service failed"), "systemd[1]: my-laptop-7x.service failed");
-});
-
-test("scrubReportForShare: redacts hostname, username and home-derived accounts across the payload", () => {
-  const payload = {
-    system: { distro: "Fedora 44", family: "fedora", hostname: "my-laptop-7x" },
-    findings: [{
-      title: "my-laptop-7x failed for alice",
-      detail: "bob@my-laptop-7x owns /var/home/bob/.config/app",
-      evidence: "/home/alice/.config/x and 203.0.113.42",
-      fix: "Fix /Users/carol/app on MY-LAPTOP-7X",
-    }],
-  };
-  const out = scrubReportForShare(payload, {
-    redaction: { hostname: "my-laptop-7x", username: "alice" },
-  });
-  const serialized = JSON.stringify(out);
-  assert.equal(out.system.hostname, "<hostname-redacted>");
-  for (const leak of ["my-laptop-7x", "MY-LAPTOP-7X", "alice", "bob", "carol", "203.0.113.42"]) {
-    assert.equal(serialized.includes(leak), false, `share payload leaked ${leak}`);
-  }
-  assert.match(out.findings[0].title, /<host-redacted>.*<user-redacted>/);
-  assert.match(out.findings[0].detail, /<user-redacted>@<host-redacted>.*\/var\/home\/<user-redacted>/);
-  assert.match(out.findings[0].evidence, /\/home\/<user-redacted>.*<ip-redacted>/);
-  assert.match(out.findings[0].fix, /\/Users\/<user-redacted>\/app on <host-redacted>/);
-  // Source payload stays untouched.
-  assert.equal(payload.system.hostname, "my-laptop-7x");
 });
 
 test("buildSupportBundle: system.hostname is redacted in finding text", () => {

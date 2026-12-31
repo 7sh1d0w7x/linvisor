@@ -303,7 +303,7 @@ report still works.
 
 | Doc | Contents |
 |---|---|
-| [docs/cli.md](docs/cli.md) | every flag, `--fix`, `--interactive`, `--notify`, `--plain`, `--client-report`, exit codes, shell completions, systemd timer |
+| [docs/cli.md](docs/cli.md) | every flag, `--fix`, `--interactive`, `--notify`, `--plain`, exit codes, shell completions, systemd timer |
 | [docs/dashboard.md](docs/dashboard.md) | the `--web` dashboard and the desktop app, in detail |
 | [docs/configuration.md](docs/configuration.md) | ignore list, thresholds, plugins, caching, immutable-distro behavior |
 | [docs/integrations.md](docs/integrations.md) | JSON schema v1, `--support` bundles, optional AI summary, fleet reporting |

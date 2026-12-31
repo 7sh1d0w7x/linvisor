@@ -17,7 +17,6 @@ import { runAuthorizedDaemon } from "./daemon.js";
 import { renderReport, renderJson, renderPlain, renderTodo, SEV_ORDER, countBySeverity, pickNextFinding, jsonForInlineScript } from "./report.js";
 import { urgencyOf } from "./severities.js";
 import { renderMarkdown } from "./markdown.js";
-import { renderClientReport } from "./client-report.js";
 import { aiSummary } from "./llm.js";
 import { pushReport, validatePushUrl, redactUrl } from "./fleet.js";
 import { startWeb } from "./web.js";
@@ -828,10 +827,6 @@ OPTIONS
   --ai           add an AI summary in plain English (needs LLM_API_KEY)
   --ai-local     same, but use a local Ollama model (no cloud, fully private)
   --html <path>  save a standalone HTML report (open in any browser)
-  --client-report <path>  save a client-safe HTML audit report
-  --client <name>  client label for --client-report (e.g. "Acme Corp")
-  --engagement <id>  engagement/reference ID for --client-report
-  --report-notice <text>  optional banner for --client-report (e.g. CONFIDENTIAL)
   --md <path>    save a share-ready Markdown report (IPs and home paths redacted)
   --compare <f>  diff a previous JSON report against the current run
   --push <url>   post the report to a fleet server (FLEET_API_KEY optional)
@@ -1683,29 +1678,6 @@ function printIgnoreLists(titles, codes) {
     } catch (err) {
       console.error(`linvisor: could not ping heartbeat: ${err.message}`);
     }
-  }
-
-  // --client-report: standalone, client-safe HTML audit deliverable built
-  // from the same report payload as --json/--html. Redaction happens inside
-  // renderClientReport() (scrubReportForShare + machine-id pass); no raw JSON
-  // is embedded, all fields are escaped, and the CLI never writes anything
-  // else. Exit code still reflects the full diagnostic result.
-  if (args.clientReportPath) {
-    try {
-      const payload = JSON.parse(renderJson(findings, system, jsonOptions(report, { durationMs })));
-      const html = renderClientReport(payload, {
-        client: args.client,
-        engagement: args.engagement,
-        notice: args.reportNotice,
-        version: pkg.version,
-      });
-      writeFileSync(args.clientReportPath, html, "utf8");
-      console.log(`Report saved to ${args.clientReportPath}`);
-    } catch (err) {
-      console.error(`linvisor: could not write client report: ${err.message}`);
-      return 2;
-    }
-    return report.verdict.exitCode;
   }
 
   if (args.htmlPath) {

@@ -74,7 +74,7 @@ function scrub(text) {
     .replace(/(?:[0-9A-Fa-f]{1,4}:){2,}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:])/g, (m) => /[A-Fa-f]/.test(m) ? "<ip-redacted>" : m)
     .replace(/\bfe80::[0-9A-Fa-f:]*\b/gi, "<ip-redacted>")
     .replace(/::1\b/g, "<ip-redacted>")
-    .replace(/\/((?:var\/)?home|Users)\/[^\/\s]+/g, "/$1/<user-redacted>")
+    .replace(/\/(home|Users)\/[^\/\s]+/g, "/$1/<user-redacted>")
     .replace(/\/(run\/media|media)\/[^\/\s]+/g, "/$1/<user-redacted>")
     .replace(/\/run\/user\/\d+/g, "/run/user/<uid-redacted>");
 }
