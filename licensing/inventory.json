@@ -12618,10 +12618,10 @@
       "licenseTextSource": "Cargo package metadata; not redistributed in Linux artifacts"
     },
     {
-      "id": "cargo:zbus@5.19.2",
+      "id": "cargo:zbus@5.19.3",
       "type": "cargo-crate",
       "name": "zbus",
-      "version": "5.19.2",
+      "version": "5.19.3",
       "license": "MIT",
       "distribution": "compiled-into-desktop",
       "direct": false,
@@ -12636,7 +12636,7 @@
         "260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad"
       ],
       "licenseFiles": [],
-      "checksum": "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b",
+      "checksum": "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b",
       "repository": "https://github.com/z-galaxy/zbus/",
       "authors": [
         "Zeeshan Ali Khan <zeeshanak@gnome.org>"

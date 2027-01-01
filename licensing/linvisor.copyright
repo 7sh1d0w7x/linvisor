@@ -974,7 +974,7 @@ Comment: The compiled desktop binary includes third-party Rust crates listed in 
  x11-dl 2.21.0 — MIT — daggerbot <daggerbot@gmail.com>; Erle Pereira <erle@erlepereira.com>; AltF02 <contact@altf2.dev>
  xattr 1.6.1 — MIT OR Apache-2.0 — Steven Allen <steven@stebalien.com>
  yoke 0.8.3 — Unicode-3.0 — Manish Goregaokar <manishsmail@gmail.com>
- zbus 5.19.2 — MIT — Zeeshan Ali Khan <zeeshanak@gnome.org>
+ zbus 5.19.3 — MIT — Zeeshan Ali Khan <zeeshanak@gnome.org>
  zbus_names 4.3.4 — MIT — Zeeshan Ali Khan <zeeshanak@gnome.org>
  zcheapstr 1.1.0 — MIT — Zeeshan Ali Khan <zeeshanak@gnome.org>
  zerofrom 0.1.8 — Unicode-3.0 — The ICU4X Project Developers

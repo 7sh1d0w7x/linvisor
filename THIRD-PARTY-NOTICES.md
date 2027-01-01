@@ -304,7 +304,7 @@ Components: **280** compiled crates (7 direct, 273 transitive).
 | x11-dl | 2.21.0 | MIT | transitive | daggerbot <daggerbot@gmail.com>; Erle Pereira <erle@erlepereira.com>; AltF02 <contact@altf2.dev> | [23f18e03dc49](#license-23f18e03dc49df91) |
 | xattr | 1.6.1 | MIT OR Apache-2.0 | transitive | Steven Allen <steven@stebalien.com> | [8b427f5bc501](#license-8b427f5bc5017645), [a60eea817514](#license-a60eea8175145316) |
 | yoke | 0.8.3 | Unicode-3.0 | transitive | Manish Goregaokar <manishsmail@gmail.com> | [f367c1b8e1aa](#license-f367c1b8e1aa2624) |
-| zbus | 5.19.2 | MIT | transitive | Zeeshan Ali Khan <zeeshanak@gnome.org> | [260e4ff3fc49](#license-260e4ff3fc493695) |
+| zbus | 5.19.3 | MIT | transitive | Zeeshan Ali Khan <zeeshanak@gnome.org> | [260e4ff3fc49](#license-260e4ff3fc493695) |
 | zbus_names | 4.3.4 | MIT | transitive | Zeeshan Ali Khan <zeeshanak@gnome.org> | [260e4ff3fc49](#license-260e4ff3fc493695) |
 | zcheapstr | 1.1.0 | MIT | transitive | Zeeshan Ali Khan <zeeshanak@gnome.org> | [59871bb1612f](#license-59871bb1612f8a05) |
 | zerofrom | 0.1.8 | Unicode-3.0 | transitive | The ICU4X Project Developers | [f367c1b8e1aa](#license-f367c1b8e1aa2624) |
@@ -2594,7 +2594,7 @@ SOFTWARE.
 
 SHA-256: `260e4ff3fc493695880c90774283eb1e3d018f898fabe655bbd52dd2cbd2fcad`
 
-Used by: zbus 5.19.2, zbus_names 4.3.4, zvariant 5.15.3
+Used by: zbus 5.19.3, zbus_names 4.3.4, zvariant 5.15.3
 
 Source evidence: `licensing/license-texts.json` and `licensing/upstream/README.md` (where applicable).
 
