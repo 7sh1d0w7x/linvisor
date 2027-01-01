@@ -22,6 +22,28 @@ test("npm package ships every file the runtime reads", () => {
   // ships a README with broken links (and hides the commercial-license option).
   assert.ok(files.includes("COMMERCIAL-LICENSE.md"), "COMMERCIAL-LICENSE.md must be shipped");
   assert.ok(files.includes("CONTRIBUTING.md"), "CONTRIBUTING.md must be shipped");
+  assert.ok(files.includes("THIRD-PARTY-NOTICES.md"), "generated third-party notices must be shipped");
+  assert.ok(files.includes("docs/distribution-compliance.md"), "distribution compliance docs must be shipped");
+});
+
+test("Linux desktop bundles install the generated licensing documentation", () => {
+  const conf = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
+  const expected = {
+    "/usr/share/doc/linvisor/copyright": "../licensing/linvisor.copyright",
+    "/usr/share/doc/linvisor/THIRD-PARTY-NOTICES.md": "../THIRD-PARTY-NOTICES.md",
+    "/usr/share/doc/linvisor/LICENSE": "../LICENSE",
+    "/usr/share/doc/linvisor/distribution-compliance.md": "../docs/distribution-compliance.md",
+  };
+  for (const target of ["deb", "rpm", "appimage"]) {
+    const files = conf.bundle.linux[target].files;
+    for (const [dest, source] of Object.entries(expected)) {
+      assert.equal(files[dest], source, `${target} must install ${dest}`);
+      assert.doesNotThrow(
+        () => readFileSync(join(root, "src-tauri", source), "utf8"),
+        `${target} source for ${dest} must exist`,
+      );
+    }
+  }
 });
 
 test("web.js' dashboard page exists on disk", () => {

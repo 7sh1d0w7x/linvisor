@@ -22,7 +22,7 @@ health score, history, and a web dashboard.
 
 %install
 mkdir -p %{buildroot}%{_libdir}/linvisor/src-gui %{buildroot}%{_bindir}
-cp -r bin src package.json README.md LICENSE %{buildroot}%{_libdir}/linvisor/
+cp -r bin src package.json README.md LICENSE THIRD-PARTY-NOTICES.md %{buildroot}%{_libdir}/linvisor/
 install -Dm644 src-gui/index.html %{buildroot}%{_libdir}/linvisor/src-gui/index.html
 ln -s "$(realpath --relative-to=%{buildroot}%{_bindir} %{buildroot}%{_libdir}/linvisor/bin/linvisor.js)" %{buildroot}%{_bindir}/linvisor
 chmod 0755 %{buildroot}%{_libdir}/linvisor/bin/linvisor.js

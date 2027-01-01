@@ -14,7 +14,7 @@
  *  - packaging/linvisor.spec and packaging/obs/linvisor.spec  (Version + %changelog)
  *  - packaging/aur/.SRCINFO  (pkgver + source + sha256sums)
  *  - packaging/com.zshadow7x.linvisor.metainfo.xml  (AppStream releases)
- * Then regenerates docs/checks.md
+ * Then regenerates docs/checks.md and the generated licensing notices.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -130,12 +130,20 @@ bumpText("packaging/obs/linvisor.spec", specBump);
 // after 0.6.1 the file still advertised 0.6.0. Newest entry first, idempotent.
 bumpText("packaging/com.zshadow7x.linvisor.metainfo.xml", (s) => addRelease(s, version, date));
 
-// 9. Regenerate derived docs
+// 9. Regenerate derived docs and licensing outputs (the notice/copyright
+// headers include the package version and must stay in sync).
 console.log("\n→ Regenerating docs/checks.md ...");
 try {
   execSync("node scripts/generate-check-docs.mjs", { stdio: "inherit" });
 } catch (e) {
   console.error("Failed to regenerate docs/checks.md", e.message);
+  process.exit(1);
+}
+console.log("\n→ Regenerating licensing notices ...");
+try {
+  execSync("node scripts/generate-license-notices.mjs --write", { stdio: "inherit" });
+} catch (e) {
+  console.error("Failed to regenerate licensing notices", e.message);
   process.exit(1);
 }
 

@@ -30,7 +30,7 @@ build() {
 package() {
 	install -d "$pkgdir/usr/lib/linvisor" "$pkgdir/usr/bin"
 	cp -r "$builddir/bin" "$builddir/src" "$builddir/package.json" \
-		"$builddir/README.md" "$builddir/LICENSE" "$pkgdir/usr/lib/linvisor/"
+		"$builddir/README.md" "$builddir/LICENSE" "$builddir/THIRD-PARTY-NOTICES.md" "$pkgdir/usr/lib/linvisor/"
 	install -Dm644 "$builddir/src-gui/index.html" \
 		"$pkgdir/usr/lib/linvisor/src-gui/index.html"
 	ln -s /usr/lib/linvisor/bin/linvisor.js "$pkgdir/usr/bin/linvisor"

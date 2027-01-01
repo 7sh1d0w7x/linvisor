@@ -315,6 +315,7 @@ report still works.
 | [docs/licensing.md](docs/licensing.md) | what the GPL grants and requires |
 | [docs/public-boundary.md](docs/public-boundary.md) | how the Community public distribution boundary is checked |
 | [docs/trademark.md](docs/trademark.md) | the name/logo vs. the code license |
+| [docs/distribution-compliance.md](docs/distribution-compliance.md) | bundled components, generated notices and artifact verification |
 | [CHANGELOG.md](CHANGELOG.md) | every release, Keep-a-Changelog style |
 
 ## Community

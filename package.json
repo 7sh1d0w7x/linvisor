@@ -29,7 +29,9 @@
     "docs/RELEASING.md",
     "docs/screenshots/dashboard-dark.png",
     "docs/screenshots/dashboard-light.png",
-    "docs/gaming.md"
+    "docs/gaming.md",
+    "THIRD-PARTY-NOTICES.md",
+    "docs/distribution-compliance.md"
   ],
   "scripts": {
     "test": "node --test tests/*.test.js tests/golden/*.test.js",
@@ -39,7 +41,10 @@
     "demo:app": "bash scripts/demo-app-gif.sh",
     "build:gui": "node scripts/build-gui.mjs",
     "gui:dev": "node scripts/fetch-node-runtime.mjs && tauri dev",
-    "gui:build": "node scripts/fetch-node-runtime.mjs && tauri build"
+    "gui:build": "node scripts/fetch-node-runtime.mjs && tauri build",
+    "check:licenses": "node scripts/generate-license-notices.mjs --check",
+    "check:distribution": "node scripts/check-distribution-artifacts.mjs source",
+    "licenses:generate": "node scripts/generate-license-notices.mjs --write"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

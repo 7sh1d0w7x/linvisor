@@ -33,6 +33,10 @@ jobs:
           cache: npm
       - name: Public boundary guard
         run: npm run check:public-boundary
+      - name: Verify distribution licensing materials
+        run: |
+          npm run check:licenses
+          node scripts/check-distribution-artifacts.mjs source --git-ref "$GITHUB_SHA"
       - run: npm ci --omit=dev
       - run: npm test
       - name: Build the publishable tarball
@@ -42,6 +46,8 @@ jobs:
           mkdir -p rel
           npm pack --pack-destination rel
           ls -la rel
+      - name: Verify npm tarball licensing materials
+        run: node scripts/check-distribution-artifacts.mjs npm rel/*.tgz
       - name: Generate SHA256SUMS for tarball
         run: |
           set -x
@@ -92,6 +98,10 @@ jobs:
       - run: npm ci
       - name: Public boundary guard
         run: npm run check:public-boundary
+      - name: Verify distribution licensing materials
+        run: |
+          npm run check:licenses
+          node scripts/check-distribution-artifacts.mjs source --git-ref "$GITHUB_SHA"
       - run: npm run build:gui
       - name: Install Tauri system dependencies
         run: |
@@ -189,6 +199,11 @@ jobs:
           mv -f fixed.AppImage "$app"
           npx tauri signer sign -k "$TAURI_SIGNING_PRIVATE_KEY" -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" "$app"
           ls -la
+      - name: Verify AppImage licensing materials
+        run: |
+          set -euo pipefail
+          APPIMAGE=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n1)
+          node scripts/check-distribution-artifacts.mjs appimage "$APPIMAGE"
       - name: Build the updater manifest (latest.json)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -255,6 +270,10 @@ jobs:
       - run: npm ci
       - name: Public boundary guard
         run: npm run check:public-boundary
+      - name: Verify distribution licensing materials
+        run: |
+          npm run check:licenses
+          node scripts/check-distribution-artifacts.mjs source --git-ref "$GITHUB_SHA"
       - run: npm run build:gui
       - name: Install Tauri system dependencies
         run: |
@@ -301,6 +320,15 @@ jobs:
           RPM=$(ls src-tauri/target/release/bundle/rpm/*.rpm | head -n1)
           rpm -qlp "$RPM" | grep -q "runtime/node"
           echo "✓ runtime/node present and runnable in deb + rpm"
+      - name: Verify deb and rpm licensing materials
+        run: |
+          set -euo pipefail
+          DEB=$(ls src-tauri/target/release/bundle/deb/*.deb | head -n1)
+          RPM=$(ls src-tauri/target/release/bundle/rpm/*.rpm | head -n1)
+          dpkg-deb -I "$DEB" >/tmp/linvisor-deb-control.txt
+          dpkg-deb -c "$DEB" >/tmp/linvisor-deb-contents.txt
+          node scripts/check-distribution-artifacts.mjs deb "$DEB"
+          node scripts/check-distribution-artifacts.mjs rpm "$RPM"
       - name: Collect the deb and rpm artifacts
         run: |
           mkdir -p dist
@@ -362,4 +390,6 @@ jobs:
       - run: npm ci --omit=dev
       - name: Public boundary guard
         run: npm run check:public-boundary
+      - name: Verify distribution licensing materials
+        run: npm run check:licenses
       - run: npm publish --provenance --access public

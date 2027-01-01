@@ -27,7 +27,7 @@ package() {
   local src="${srcdir}/${pkgname}-${pkgver}"
   [ -d "${src}" ] || src="${srcdir}/package"
   install -d "${pkgdir}/usr/lib/linvisor" "${pkgdir}/usr/lib/linvisor/src-gui" "${pkgdir}/usr/bin"
-  cp -r "${src}/bin" "${src}/src" "${src}/package.json" "${src}/README.md" "${src}/LICENSE" "${pkgdir}/usr/lib/linvisor/"
+  cp -r "${src}/bin" "${src}/src" "${src}/package.json" "${src}/README.md" "${src}/LICENSE" "${src}/THIRD-PARTY-NOTICES.md" "${pkgdir}/usr/lib/linvisor/"
   install -Dm644 "${src}/src-gui/index.html" "${pkgdir}/usr/lib/linvisor/src-gui/index.html"
   ln -s /usr/lib/linvisor/bin/linvisor.js "${pkgdir}/usr/bin/linvisor"
   chmod 0755 "${pkgdir}/usr/lib/linvisor/bin/linvisor.js"

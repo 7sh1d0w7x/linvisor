@@ -92,6 +92,12 @@ The easiest path for now: the npm tarball plus a `/usr/bin` symlink, or a
 `.deb` generated from the same layout as the RPM spec (install to
 `/usr/lib/linvisor`).
 
+The Tauri desktop `.deb` and `.rpm` and the AppImage install generated
+licensing materials under `/usr/share/doc/linvisor/` (`copyright`,
+`THIRD-PARTY-NOTICES.md`, `LICENSE`, `distribution-compliance.md`). The CLI
+tarball includes `THIRD-PARTY-NOTICES.md`; the AUR/Alpine/OBS recipes copy it
+into `/usr/lib/linvisor/`. See [docs/distribution-compliance.md](../docs/distribution-compliance.md).
+
 ## GUI: .desktop launcher
 
 The Tauri app (`npm run gui:build`) produces a binary named `linvisor` and
@@ -116,12 +122,15 @@ committing to it). Node remains the primary, tested runtime.
 
 ## Release checklist (maintainers)
 
-1. Bump `version` in `package.json`, add a `CHANGELOG.md` entry.
-2. Tag `v<version>` — the `release.yml` workflow tests, packs, and attaches
-   the tarball to a GitHub Release.
+1. Bump `version` in `package.json` (and regenerate notices via
+   `node scripts/bump-version.mjs` or `node scripts/generate-license-notices.mjs --write`),
+   add a `CHANGELOG.md` entry.
+2. Tag `v<version>` — the `release.yml` workflow tests, packs, validates the
+   licensing materials in each artifact, and attaches the tarball to a GitHub Release.
 3. From that tarball, publish AUR / COPR / deb using the files here.
 4. `npm publish` (the package ships everything the runtime needs — the
-   `packaging gate` CI step guards the `files` list).
+   `packaging gate` CI step guards the `files` list, including
+   `THIRD-PARTY-NOTICES.md`).
 
 ## AppStream / software centers
 

@@ -54,6 +54,10 @@ jobs:
         run: npm run check:public-boundary
       - name: Scanner self-test
         run: node scripts/check-public-boundary.mjs --self-test
+      - name: Distribution licensing materials
+        run: |
+          npm run check:licenses
+          node scripts/check-distribution-artifacts.mjs source --git-ref "$GITHUB_SHA"
 
   test:
     name: Tests (Node ${{ matrix.node }})
@@ -79,7 +83,11 @@ jobs:
       # src/web.js imports ../src-gui/index.html at load time — if it is
       # missing from the published package, the CLI crashes on every run.
       - name: Packaging gate
-        run: npm pack --dry-run 2>&1 | grep -q "src-gui/index.html"
+        run: |
+          npm pack --dry-run 2>&1 | tee /tmp/linvisor-npm-pack.txt
+          grep -q "src-gui/index.html" /tmp/linvisor-npm-pack.txt
+          grep -q "THIRD-PARTY-NOTICES.md" /tmp/linvisor-npm-pack.txt
+          grep -q "docs/distribution-compliance.md" /tmp/linvisor-npm-pack.txt
       # The dashboard bundle is committed and read by web.js/--html. All GUI
       # tests read that artifact, so a src-gui edit without a rebuild would
       # otherwise pass CI silently. One matrix leg is enough.

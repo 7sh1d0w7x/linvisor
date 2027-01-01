@@ -21,6 +21,7 @@ Patch = fixes only, minor = new checks or flags. At 0.x anything may change
 node scripts/bump-version.mjs X.Y.Z          # 1. bump every manifest, the AppStream release entry, and generated docs
 # 2. CHANGELOG.md: move [Unreleased] into `## [X.Y.Z] - YYYY-MM-DD`
 npm test                                     # 3. full suite
+npm run check:licenses                       # 3b. verify generated notices/inventory
 git commit -am "chore: release X.Y.Z"        # 4. commit, push, wait for green CI on main
 git tag -s vX.Y.Z -m "vX.Y.Z"                # 5. signed tag
 git push origin vX.Y.Z                       # 6. triggers release.yml
@@ -54,6 +55,13 @@ npx linvisor@latest --version           # the registry serves X.Y.Z
 11. Smoke test one real install path (npx or the AppImage), then announce. A
     patch gets release notes; aggregators (Hacker News, Reddit) wait for a
     release that adds something.
+
+If dependencies changed, refresh the authoritative inventory with
+`node scripts/generate-license-notices.mjs --refresh-inventory` and commit the
+updated `licensing/`, `THIRD-PARTY-NOTICES.md` and
+`licensing/linvisor.copyright` files. The release workflow validates the final
+`.deb`, `.rpm`, AppImage and npm tarball contents before attaching them; see
+[distribution-compliance.md](distribution-compliance.md).
 
 ## What CI builds automatically
 
@@ -98,6 +106,21 @@ git tag -s v0.4.0 -m "v0.4.0" && git tag -v v0.4.0
 git push origin v0.4.0            # triggers release.yml -> tgz + AppImage/deb/rpm + SHA256SUMS + attestations
 # 3. verify Release: SHA256SUMS, CHANGELOG body, --version matches tag
 ```
+
+## Licensing materials in release artifacts
+
+Before any artifact is attached, `release.yml` runs:
+
+- `npm run check:licenses` and a source-archive check
+  (`node scripts/check-distribution-artifacts.mjs source --git-ref "$GITHUB_SHA"`);
+- npm tarball validation after `npm pack`;
+- `.deb` / `.rpm` validation (including `dpkg-deb -I/-c` and payload check)
+  before upload;
+- AppImage extraction/content validation before upload.
+
+The authoritative inventory and generator are documented in
+[distribution-compliance.md](distribution-compliance.md). A passing check is
+technical packaging validation, not a legal opinion.
 
 ## Publish to npm (manual)
 

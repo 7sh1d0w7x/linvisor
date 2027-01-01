@@ -61,3 +61,14 @@ licence texts ship in `src-gui/fonts/OFL-Inter.txt` and
 `src-gui/fonts/OFL-JetBrainsMono.txt`, are embedded inert in the built
 `src-gui/index.html` (so standalone `--html` exports keep the notice), and are
 not covered by the GPL terms of the application code.
+
+## Distribution notices and bundled runtime
+
+Generated distribution notices and the inventory of bundled/compiled
+components are in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) and
+[distribution-compliance.md](distribution-compliance.md). Desktop packages
+(e.g. `.deb`, `.rpm`, AppImage) install the licensing materials under
+`/usr/share/doc/linvisor/`, including the Node.js runtime license and the
+compiled third-party Rust crate notices. The generator and validation rules
+are in `scripts/generate-license-notices.mjs` and
+`scripts/check-distribution-artifacts.mjs`.

@@ -55,7 +55,11 @@
         "files": {
           "/usr/share/metainfo/com.zshadow7x.linvisor.metainfo.xml": "../packaging/com.zshadow7x.linvisor.metainfo.xml",
           "/usr/share/icons/hicolor/128x128/apps/com.zshadow7x.linvisor.png": "../packaging/icons/com.zshadow7x.linvisor.png",
-          "/usr/share/icons/hicolor/256x256/apps/com.zshadow7x.linvisor.png": "../packaging/icons/com.zshadow7x.linvisor@2x.png"
+          "/usr/share/icons/hicolor/256x256/apps/com.zshadow7x.linvisor.png": "../packaging/icons/com.zshadow7x.linvisor@2x.png",
+          "/usr/share/doc/linvisor/LICENSE": "../LICENSE",
+          "/usr/share/doc/linvisor/THIRD-PARTY-NOTICES.md": "../THIRD-PARTY-NOTICES.md",
+          "/usr/share/doc/linvisor/copyright": "../licensing/linvisor.copyright",
+          "/usr/share/doc/linvisor/distribution-compliance.md": "../docs/distribution-compliance.md"
         }
       },
       "rpm": {
@@ -63,15 +67,25 @@
         "files": {
           "/usr/share/metainfo/com.zshadow7x.linvisor.metainfo.xml": "../packaging/com.zshadow7x.linvisor.metainfo.xml",
           "/usr/share/icons/hicolor/128x128/apps/com.zshadow7x.linvisor.png": "../packaging/icons/com.zshadow7x.linvisor.png",
-          "/usr/share/icons/hicolor/256x256/apps/com.zshadow7x.linvisor.png": "../packaging/icons/com.zshadow7x.linvisor@2x.png"
+          "/usr/share/icons/hicolor/256x256/apps/com.zshadow7x.linvisor.png": "../packaging/icons/com.zshadow7x.linvisor@2x.png",
+          "/usr/share/doc/linvisor/LICENSE": "../LICENSE",
+          "/usr/share/doc/linvisor/THIRD-PARTY-NOTICES.md": "../THIRD-PARTY-NOTICES.md",
+          "/usr/share/doc/linvisor/copyright": "../licensing/linvisor.copyright",
+          "/usr/share/doc/linvisor/distribution-compliance.md": "../docs/distribution-compliance.md"
         }
       },
       "appimage": {
         "files": {
-          "/usr/share/metainfo/com.zshadow7x.linvisor.metainfo.xml": "../packaging/com.zshadow7x.linvisor.metainfo.xml"
+          "/usr/share/metainfo/com.zshadow7x.linvisor.metainfo.xml": "../packaging/com.zshadow7x.linvisor.metainfo.xml",
+          "/usr/share/doc/linvisor/LICENSE": "../LICENSE",
+          "/usr/share/doc/linvisor/THIRD-PARTY-NOTICES.md": "../THIRD-PARTY-NOTICES.md",
+          "/usr/share/doc/linvisor/copyright": "../licensing/linvisor.copyright",
+          "/usr/share/doc/linvisor/distribution-compliance.md": "../docs/distribution-compliance.md"
         }
       }
-    }
+    },
+    "copyright": "Copyright (c) 2026 7sh1d0w7x",
+    "license": "GPL-3.0-or-later"
   },
   "plugins": {
     "updater": {
