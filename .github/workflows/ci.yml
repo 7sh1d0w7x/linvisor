@@ -36,6 +36,25 @@ jobs:
               sys.exit(f"invalid workflow files: {', '.join(bad)}")
           EOF
 
+  public-boundary:
+    name: Public boundary guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: workflow-lint
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Community boundary guard (Git + npm + Tauri)
+        run: npm run check:public-boundary
+      - name: Scanner self-test
+        run: node scripts/check-public-boundary.mjs --self-test
+
   test:
     name: Tests (Node ${{ matrix.node }})
     runs-on: ubuntu-latest

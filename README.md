@@ -313,6 +313,7 @@ report still works.
 | [docs/compatibility.md](docs/compatibility.md) | the public surface, and how changes are announced |
 | [docs/case-studies/](docs/case-studies/inode-exhaustion.md) | reading a report in a concrete case — inode exhaustion (lab, not an incident) |
 | [docs/licensing.md](docs/licensing.md) | what the GPL grants and requires |
+| [docs/public-boundary.md](docs/public-boundary.md) | how the Community public distribution boundary is checked |
 | [docs/trademark.md](docs/trademark.md) | the name/logo vs. the code license |
 | [CHANGELOG.md](CHANGELOG.md) | every release, Keep-a-Changelog style |
 

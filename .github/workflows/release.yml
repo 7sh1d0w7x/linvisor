@@ -31,6 +31,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Public boundary guard
+        run: npm run check:public-boundary
       - run: npm ci --omit=dev
       - run: npm test
       - name: Build the publishable tarball
@@ -88,6 +90,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Dev deps are needed here: @tauri-apps/cli drives the build.
       - run: npm ci
+      - name: Public boundary guard
+        run: npm run check:public-boundary
       - run: npm run build:gui
       - name: Install Tauri system dependencies
         run: |
@@ -249,6 +253,8 @@ jobs:
           cache: npm
       # Dev deps are needed here: @tauri-apps/cli drives the build.
       - run: npm ci
+      - name: Public boundary guard
+        run: npm run check:public-boundary
       - run: npm run build:gui
       - name: Install Tauri system dependencies
         run: |
@@ -354,4 +360,6 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - run: npm ci --omit=dev
+      - name: Public boundary guard
+        run: npm run check:public-boundary
       - run: npm publish --provenance --access public
