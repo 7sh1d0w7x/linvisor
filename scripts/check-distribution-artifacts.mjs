@@ -10,6 +10,10 @@
  *   node scripts/check-distribution-artifacts.mjs rpm <file.rpm>
  *   node scripts/check-distribution-artifacts.mjs appimage <AppImage|AppDir>
  *   node scripts/check-distribution-artifacts.mjs source [--git-ref <ref>] [dir]
+ *
+ * Desktop artifact checks accept:
+ *   --fresh-binary <path>  freshly compiled linvisor-app from the build tree
+ *   --fresh-node <path>    freshly fetched src-tauri/runtime/node
  */
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -20,10 +24,12 @@ import { validateArtifact } from "./distribution-artifacts-lib.mjs";
 const rootDefault = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const [kind, ...rest] = process.argv.slice(2);
 if (!kind || !["npm", "deb", "rpm", "appimage", "source"].includes(kind)) {
-  console.error("usage: check-distribution-artifacts.mjs (npm|deb|rpm|appimage|source) ... [--git-ref <ref>] [path]");
+  console.error("usage: check-distribution-artifacts.mjs (npm|deb|rpm|appimage|source) ... [--git-ref <ref>] [--fresh-binary <path>] [--fresh-node <path>] [path]");
   process.exit(2);
 }
 let gitRef = null;
+let freshBinary = null;
+let freshNode = null;
 let target = null;
 let root = rootDefault;
 for (let i = 0; i < rest.length; i += 1) {
@@ -35,6 +41,14 @@ for (let i = 0; i < rest.length; i += 1) {
     }
   } else if (rest[i] === "--root") {
     root = resolve(rest[++i] || "");
+  } else if (rest[i] === "--fresh-binary" || rest[i] === "--fresh-node") {
+    const value = rest[++i];
+    if (!value) {
+      console.error(`${rest[i - 1]} requires a value`);
+      process.exit(2);
+    }
+    if (rest[i - 1] === "--fresh-binary") freshBinary = value;
+    else freshNode = value;
   } else if (!target) {
     target = rest[i];
   } else {
@@ -54,8 +68,8 @@ if (kind === "source") {
 }
 
 try {
-  const result = validateArtifact(kind, target, { root, gitRef });
-  console.log(`distribution-artifacts: ${kind} OK (${result.stats.entries} entries; generated licensing materials verified)`);
+  const result = validateArtifact(kind, target, { root, gitRef, freshBinary, freshNode });
+  console.log(`distribution-artifacts: ${kind} OK (${result.stats.entries} entries; generated licensing materials verified${freshBinary ? "; fresh binary and runtime provenance verified" : ""})`);
 } catch (err) {
   if (err instanceof ComplianceError) {
     console.error(`distribution-artifacts: ${err.message}`);

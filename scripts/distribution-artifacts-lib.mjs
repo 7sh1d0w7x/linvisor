@@ -340,6 +340,124 @@ function findEntry(entries, predicate) {
   return null;
 }
 
+function readElfU64(buffer, offset) {
+  if (offset + 8 > buffer.length) return null;
+  const value = buffer.readBigUInt64LE(offset);
+  return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
+}
+
+/**
+ * Parse the GNU build-id note from an ELF64 little-endian binary.
+ *
+ * Tauri rewrites the 3-byte bundle-type marker ("UNK" for the freshly built
+ * target binary, "DEB"/"RPM" in the desktop packages) and AppImage deployment
+ * adds RUNPATH with patchelf. Those transformations change file hashes, but
+ * the ELF GNU build-id remains the identity of the compiled executable.
+ */
+export function parseElfIdentity(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 64) return { error: "file is smaller than an ELF64 header" };
+  if (buffer[0] !== 0x7f || buffer[1] !== 0x45 || buffer[2] !== 0x4c || buffer[3] !== 0x46) {
+    return { error: "missing ELF magic" };
+  }
+  if (buffer[4] !== 2) return { error: `unsupported ELF class ${buffer[4]} (expected ELF64)` };
+  if (buffer[5] !== 1) return { error: `unsupported ELF endianness ${buffer[5]} (expected little-endian)` };
+  const machine = buffer.readUInt16LE(18);
+  const phoff = readElfU64(buffer, 32);
+  const phentsize = buffer.readUInt16LE(54);
+  const phnum = buffer.readUInt16LE(56);
+  if (phoff === null || phentsize < 56 || phnum === 0) return { error: "ELF has no valid program header table" };
+  const buildIds = new Set();
+  for (let i = 0; i < phnum; i += 1) {
+    const base = phoff + i * phentsize;
+    if (base + 56 > buffer.length) return { error: "truncated ELF program header" };
+    if (buffer.readUInt32LE(base) !== 4) continue; // PT_NOTE
+    const offset = readElfU64(buffer, base + 8);
+    const size = readElfU64(buffer, base + 32);
+    if (offset === null || size === null || offset + size > buffer.length) {
+      return { error: "truncated PT_NOTE segment" };
+    }
+    let pos = offset;
+    const end = offset + size;
+    while (pos + 12 <= end) {
+      const namesz = buffer.readUInt32LE(pos);
+      const descsz = buffer.readUInt32LE(pos + 4);
+      const type = buffer.readUInt32LE(pos + 8);
+      const nameStart = pos + 12;
+      const nameEnd = nameStart + namesz;
+      const descStart = nameStart + ((namesz + 3) & ~3);
+      const descEnd = descStart + descsz;
+      if (descEnd > end) return { error: "truncated ELF note" };
+      const name = buffer.subarray(nameStart, nameEnd).toString("latin1").replace(/\0+$/, "");
+      if (type === 3 && name === "GNU" && descsz > 0) {
+        buildIds.add(buffer.subarray(descStart, descEnd).toString("hex"));
+      }
+      pos = descStart + ((descsz + 3) & ~3);
+    }
+  }
+  if (buildIds.size === 0) return { error: "ELF has no GNU build-id note" };
+  if (buildIds.size > 1) return { error: "ELF has conflicting GNU build-id notes" };
+  return { machine, buildId: [...buildIds][0] };
+}
+
+function validateFreshPayloads(kind, entries, fresh, label) {
+  const errors = [];
+  const binary = findEntry(entries, (rel) => rel === "linvisor-app" || rel.endsWith("/linvisor-app"));
+  if (!binary) return errors; // core check already reports the missing binary
+  const freshBinary = parseElfIdentity(fresh.binary);
+  if (freshBinary.error) return [`${label}: fresh linvisor-app is not a valid ELF binary (${freshBinary.error})`];
+  const packagedBinary = parseElfIdentity(binary.buf);
+  if (packagedBinary.error) {
+    errors.push(`${label}: packaged linvisor-app is not a valid ELF binary (${packagedBinary.error})`);
+  } else {
+    if (packagedBinary.machine !== freshBinary.machine) {
+      errors.push(`${label}: packaged linvisor-app architecture does not match the fresh build`);
+    }
+    if (packagedBinary.buildId !== freshBinary.buildId) {
+      errors.push(`${label}: packaged linvisor-app build-id ${packagedBinary.buildId} does not match fresh build ${freshBinary.buildId}`);
+    }
+  }
+  if (kind === "deb" || kind === "rpm") {
+    const marker = kind === "deb" ? "DEB" : "RPM";
+    if (fresh.binary.length !== binary.buf.length) {
+      errors.push(`${label}: packaged linvisor-app size differs from fresh build`);
+    } else if (!fresh.binary.equals(binary.buf)) {
+      const diff = [];
+      for (let i = 0; i < fresh.binary.length; i += 1) {
+        if (fresh.binary[i] !== binary.buf[i]) diff.push(i);
+      }
+      const markerOnly = diff.length === 3 &&
+        diff[1] === diff[0] + 1 && diff[2] === diff[0] + 2 &&
+        fresh.binary.subarray(diff[0], diff[0] + 3).toString("ascii") === "UNK" &&
+        binary.buf.subarray(diff[0], diff[0] + 3).toString("ascii") === marker;
+      if (!markerOnly) {
+        errors.push(`${label}: packaged linvisor-app differs from fresh build beyond the Tauri ${marker} bundle-type marker`);
+      }
+    }
+  }
+
+  const node = findEntry(entries, (rel) => /(^|\/)runtime\/node$/.test(rel));
+  if (!node) return errors; // core check already reports the missing runtime
+  if (kind === "deb" || kind === "rpm") {
+    if (!node.buf.equals(fresh.node)) {
+      errors.push(`${label}: packaged runtime/node differs from the freshly fetched pinned Node runtime`);
+    }
+    return errors;
+  }
+  const freshNode = parseElfIdentity(fresh.node);
+  const packagedNode = parseElfIdentity(node.buf);
+  if (freshNode.error) errors.push(`${label}: fresh runtime/node is not a valid ELF binary (${freshNode.error})`);
+  else if (packagedNode.error) errors.push(`${label}: packaged runtime/node is not a valid ELF binary (${packagedNode.error})`);
+  else {
+    if (packagedNode.machine !== freshNode.machine) {
+      errors.push(`${label}: packaged runtime/node architecture does not match the fresh runtime`);
+    }
+    if (packagedNode.buildId !== freshNode.buildId) {
+      errors.push(`${label}: packaged runtime/node build-id ${packagedNode.buildId} does not match fresh runtime ${freshNode.buildId}`);
+    }
+  }
+  return errors;
+}
+
 function checkDesktopArtifact(kind, entries, exp, errors) {
   const label = kind;
   for (const rel of Object.values(DESKTOP_DOCS)) {
@@ -375,7 +493,7 @@ function checkDesktopArtifact(kind, entries, exp, errors) {
   if (!findEntry(entries, (rel) => rel.endsWith("/bin/linvisor.js"))) errors.push(`${label}: Community bin/linvisor.js is missing`);
 }
 
-export function validateArtifactEntries(kind, entries, expected, { label = kind } = {}) {
+export function validateArtifactEntries(kind, entries, expected, { label = kind, fresh = null } = {}) {
   const errors = [];
   checkUnique(entries, label, errors);
   if (kind === "npm") {
@@ -456,11 +574,36 @@ export function validateArtifactEntries(kind, entries, expected, { label = kind 
   } else {
     errors.push(`unsupported artifact kind: ${kind}`);
   }
+  if (fresh) {
+    if (["deb", "rpm", "appimage"].includes(kind)) {
+      errors.push(...validateFreshPayloads(kind, entries, fresh, label));
+    } else {
+      errors.push(`${label}: fresh provenance validation is only supported for deb, rpm and appimage artifacts`);
+    }
+  }
   return { ok: errors.length === 0, errors, stats: { entries: entries.size } };
 }
 
-export function validateArtifact(kind, target, { root, gitRef = null } = {}) {
+export function validateArtifact(kind, target, { root, gitRef = null, freshBinary = null, freshNode = null } = {}) {
   const exp = expectedArtifactFiles(root);
+  let fresh = null;
+  if (freshBinary || freshNode) {
+    if (!["deb", "rpm", "appimage"].includes(kind)) {
+      throw new ComplianceError("--fresh-binary/--fresh-node are only supported for deb, rpm and appimage artifacts");
+    }
+    if (!freshBinary || !freshNode) {
+      throw new ComplianceError("--fresh-binary and --fresh-node must be provided together");
+    }
+    const readFresh = (file, label) => {
+      const abs = resolve(file);
+      if (!existsSync(abs)) throw new ComplianceError(`fresh ${label} not found: ${file}`);
+      return readFileSync(abs);
+    };
+    fresh = {
+      binary: readFresh(freshBinary, "linvisor-app binary"),
+      node: readFresh(freshNode, "Node runtime"),
+    };
+  }
   let entries;
   if (kind === "npm") {
     if (!existsSync(target)) throw new ComplianceError(`npm tarball not found: ${target}`);
@@ -477,7 +620,7 @@ export function validateArtifact(kind, target, { root, gitRef = null } = {}) {
   } else {
     throw new ComplianceError(`unsupported artifact kind: ${kind}`);
   }
-  const result = validateArtifactEntries(kind, entries, exp);
+  const result = validateArtifactEntries(kind, entries, exp, { fresh });
   if (!result.ok) throw new ComplianceError(`${kind} distribution licensing validation failed`, result.errors);
   return result;
 }

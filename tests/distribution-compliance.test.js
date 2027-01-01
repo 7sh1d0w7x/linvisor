@@ -38,6 +38,7 @@ import {
   DESKTOP_DOCS,
   expectedArtifactFiles,
   parseDebBuffer,
+  parseElfIdentity,
   parseNpmTarballBuffer,
   readAppImageEntries,
   readSourceEntries,
@@ -128,6 +129,49 @@ function writeDeskdir(root, files) {
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content);
   }
+}
+
+// Minimal ELF64-LE PIE with a PT_NOTE GNU build-id, a Tauri marker string and
+// trailing padding, used to test fresh-build provenance without a Rust build.
+function syntheticElf({ buildIdHex, machine = 0x3e, marker = "UNK", extra = "" } = {}) {
+  const desc = Buffer.from(buildIdHex, "hex");
+  const name = Buffer.from("GNU\0", "ascii");
+  const note = Buffer.alloc(12 + name.length + desc.length);
+  note.writeUInt32LE(name.length, 0);
+  note.writeUInt32LE(desc.length, 4);
+  note.writeUInt32LE(3, 8);
+  name.copy(note, 12);
+  desc.copy(note, 12 + name.length);
+  const noteOffset = 64 + 56;
+  const markerBuf = Buffer.from(marker, "ascii");
+  const extraBuf = Buffer.from(extra, "ascii");
+  const buf = Buffer.alloc(noteOffset + note.length + markerBuf.length + extraBuf.length + 16);
+  buf[0] = 0x7f;
+  buf[1] = 0x45;
+  buf[2] = 0x4c;
+  buf[3] = 0x46;
+  buf[4] = 2; // ELF64
+  buf[5] = 1; // little-endian
+  buf[6] = 1;
+  buf.writeUInt16LE(3, 16); // ET_DYN (PIE)
+  buf.writeUInt16LE(machine, 18);
+  buf.writeUInt32LE(1, 20);
+  buf.writeBigUInt64LE(64n, 32); // e_phoff
+  buf.writeUInt16LE(64, 52); // e_ehsize
+  buf.writeUInt16LE(56, 54); // e_phentsize
+  buf.writeUInt16LE(1, 56); // e_phnum
+  buf.writeUInt32LE(4, 64); // PT_NOTE
+  buf.writeUInt32LE(4, 68);
+  buf.writeBigUInt64LE(BigInt(noteOffset), 72);
+  buf.writeBigUInt64LE(BigInt(noteOffset), 80);
+  buf.writeBigUInt64LE(BigInt(noteOffset), 88);
+  buf.writeBigUInt64LE(BigInt(note.length), 96);
+  buf.writeBigUInt64LE(BigInt(note.length), 104);
+  buf.writeBigUInt64LE(4n, 112);
+  note.copy(buf, noteOffset);
+  markerBuf.copy(buf, noteOffset + note.length);
+  extraBuf.copy(buf, noteOffset + note.length + markerBuf.length);
+  return buf;
 }
 
 test("inventory validation and generated notices are deterministic and current", () => {
@@ -396,4 +440,89 @@ test("unexpected private files are rejected in every artifact validator", () => 
     assert.equal(res.ok, false);
     assert.ok(res.errors.some((e) => e.includes("unexpected private path")));
   }
+});
+
+test("ELF identity parser extracts the GNU build-id and rejects non-ELF data", () => {
+  const id = "12".repeat(20);
+  const elf = syntheticElf({ buildIdHex: id });
+  assert.deepEqual(parseElfIdentity(elf), { machine: 0x3e, buildId: id });
+  assert.match(parseElfIdentity(Buffer.from("not an elf")).error, /smaller|ELF/);
+});
+
+test("fresh provenance accepts matching deb/rpm binaries with bundle-type marker patch", () => {
+  const exp = expectedArtifactFiles(ROOT);
+  const fresh = {
+    binary: syntheticElf({ buildIdHex: "aa".repeat(20), marker: "UNK" }),
+    node: syntheticElf({ buildIdHex: "bb".repeat(20) }),
+  };
+  const deb = desktopFiles(exp);
+  deb.set("usr/bin/linvisor-app", syntheticElf({ buildIdHex: "aa".repeat(20), marker: "DEB" }));
+  deb.set("usr/lib/LinVisor/runtime/node", syntheticElf({ buildIdHex: "bb".repeat(20) }));
+  let res = validateArtifactEntries("deb", deb, exp, { fresh });
+  assert.equal(res.ok, true, res.errors.join("\n"));
+  const rpm = new Map(deb);
+  rpm.set("usr/bin/linvisor-app", syntheticElf({ buildIdHex: "aa".repeat(20), marker: "RPM" }));
+  res = validateArtifactEntries("rpm", rpm, exp, { fresh });
+  assert.equal(res.ok, true, res.errors.join("\n"));
+});
+
+test("fresh provenance rejects stale binaries, unexpected diffs, wrong markers and altered runtime", () => {
+  const exp = expectedArtifactFiles(ROOT);
+  const fresh = {
+    binary: syntheticElf({ buildIdHex: "aa".repeat(20), marker: "UNK" }),
+    node: syntheticElf({ buildIdHex: "bb".repeat(20) }),
+  };
+  const good = desktopFiles(exp);
+  good.set("usr/bin/linvisor-app", syntheticElf({ buildIdHex: "aa".repeat(20), marker: "DEB" }));
+  good.set("usr/lib/LinVisor/runtime/node", syntheticElf({ buildIdHex: "bb".repeat(20) }));
+  const stale = new Map(good);
+  stale.set("usr/bin/linvisor-app", syntheticElf({ buildIdHex: "cc".repeat(20), marker: "DEB" }));
+  let res = validateArtifactEntries("deb", stale, exp, { fresh });
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.includes("does not match fresh build")));
+
+  const changed = new Map(good);
+  const changedBinary = Buffer.from(good.get("usr/bin/linvisor-app"));
+  changedBinary[changedBinary.length - 1] ^= 0xff;
+  changed.set("usr/bin/linvisor-app", changedBinary);
+  res = validateArtifactEntries("deb", changed, exp, { fresh });
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.includes("beyond the Tauri DEB bundle-type marker")));
+
+  const wrongMarker = new Map(good);
+  wrongMarker.set("usr/bin/linvisor-app", syntheticElf({ buildIdHex: "aa".repeat(20), marker: "APP" }));
+  res = validateArtifactEntries("deb", wrongMarker, exp, { fresh });
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.includes("beyond the Tauri DEB bundle-type marker")));
+
+  const alteredNode = new Map(good);
+  alteredNode.set("usr/lib/LinVisor/runtime/node", Buffer.concat([good.get("usr/lib/LinVisor/runtime/node"), Buffer.from([0])]));
+  res = validateArtifactEntries("deb", alteredNode, exp, { fresh });
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.includes("packaged runtime/node differs")));
+});
+
+test("fresh provenance validates AppImage deployment transforms by ELF build-id", () => {
+  const exp = expectedArtifactFiles(ROOT);
+  const fresh = {
+    binary: syntheticElf({ buildIdHex: "aa".repeat(20), marker: "UNK" }),
+    node: syntheticElf({ buildIdHex: "bb".repeat(20) }),
+  };
+  const app = desktopFiles(exp);
+  app.set("usr/bin/linvisor-app", syntheticElf({ buildIdHex: "aa".repeat(20), marker: "APP", extra: "rpath" }));
+  app.set("usr/lib/LinVisor/runtime/node", syntheticElf({ buildIdHex: "bb".repeat(20), extra: "rpath" }));
+  let res = validateArtifactEntries("appimage", app, exp, { fresh });
+  assert.equal(res.ok, true, res.errors.join("\n"));
+
+  const staleNode = new Map(app);
+  staleNode.set("usr/lib/LinVisor/runtime/node", syntheticElf({ buildIdHex: "dd".repeat(20), extra: "rpath" }));
+  res = validateArtifactEntries("appimage", staleNode, exp, { fresh });
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.includes("runtime/node build-id")));
+
+  const staleBinary = new Map(app);
+  staleBinary.set("usr/bin/linvisor-app", syntheticElf({ buildIdHex: "ee".repeat(20), marker: "APP", extra: "rpath" }));
+  res = validateArtifactEntries("appimage", staleBinary, exp, { fresh });
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.some((e) => e.includes("linvisor-app build-id")));
 });
