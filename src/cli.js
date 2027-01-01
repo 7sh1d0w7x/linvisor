@@ -7,6 +7,8 @@ import { classifyOutcome, buildAssessment, checkFingerprint } from "./assessment
 import { resolveEvidenceIdentity, catalogFingerprint } from "./identity.js";
 import { buildDiagnosticVerdict } from "./verdict.js";
 import { normalizeFindings, invalidFindings } from "./findings.js";
+import { interpretFindings } from "./interpretation.js";
+import { buildRelationships } from "./relationships.js";
 import { checks as CHECKS } from "./checks/index.js";
 import { systemInfo } from "./checks/system.js";
 import { isPro, proInfo, featureAuthorization, isFeatureAuthorized, PRO_ENTITLEMENTS } from "./license.js";
@@ -419,6 +421,7 @@ export function jsonOptions(r, extra = {}) {
     // The ▶ START HERE pick, as data — the dashboard renders this instead of
     // recomputing it, so banner and report can never disagree.
     nextAction: pickNextFinding(r.findings, r.categoryByCheck ?? null),
+    relationships: Array.isArray(r.relationships) ? r.relationships : [],
     ...(r.telemetry && typeof r.telemetry === "object" ? { telemetry: r.telemetry } : {}),
     ...extra,
   };
@@ -542,11 +545,6 @@ export async function collectReport({ checkIds = [], excludeCheckIds = [], check
   const identified = dedupe(kept).map((f, i) => ({ id: i + 1, ...f }));
   // Correlation runs last and only on a full run: `--check <id>` asks for one
   // check's facts, while a full run gets one story per problem. See stories.js.
-  const findings = (checkIds.length === 0 ? applyStories(identified) : identified)
-    // Urgency is derived, but it is part of the report a consumer reads: the
-    // terminal has always shown it, the JSON did not (issue #42). Attaching it
-    // here gives --json, --html and the dashboard the same answer.
-    .map((f) => ({ ...f, urgency: urgencyOf(f), story: storyOf(f.code) }));
   // B2.1-R1 assessment lifecycle. `catalogued` is the complete registered
   // catalog, not a profile-filtered one: selection happens first, applicability
   // second. A FULL run therefore selects the whole catalog (inapplicable checks
@@ -556,6 +554,19 @@ export async function collectReport({ checkIds = [], excludeCheckIds = [], check
   // output channel keeps its current shape.
   const selectedIds = selection.map((c) => c.id);
   const outcomes = selectedIds.map((id) => outcomeByCheck.get(id));
+  const outcomesByCheck = new Map(outcomes.map((outcome) => [outcome.check, outcome]));
+  // Additive, evidence-bounded interpretation and non-destructive relationship
+  // metadata. Neither changes finding identity, severity, score or exit code.
+  const canonicalEnriched = interpretFindings(identified, { system, outcomesByCheck });
+  const relationships = buildRelationships(canonicalEnriched);
+  const findings = interpretFindings(
+    (checkIds.length === 0 ? applyStories(identified) : identified)
+      // Urgency is derived, but it is part of the report a consumer reads: the
+      // terminal has always shown it, the JSON did not (issue #42). Attaching it
+      // here gives --json, --html and the dashboard the same answer.
+      .map((f) => ({ ...f, urgency: urgencyOf(f), story: storyOf(f.code) })),
+    { system, outcomesByCheck },
+  );
   // Reconcile checkErrors with the outcomes: a check that declares ERROR,
   // TIMEOUT or INVALID_RESULT in an envelope must still be visible in the
   // public list, and checkErrors.length must equal those outcome counts.
@@ -641,6 +652,7 @@ export async function collectReport({ checkIds = [], excludeCheckIds = [], check
     generatedAt: new Date().toISOString(),
     system: { ...system, kind: profile.kind },
     findings,
+    relationships,
     // B2.1-R1 internal surface: the validated, deduplicated, non-ignored set
     // BEFORE story aggregation. Downstream score/exit integration must use
     // this set, never the story-folded display findings above.
@@ -1729,6 +1741,7 @@ function printIgnoreLists(titles, codes) {
         checksAtomicSkipped: report.checksAtomicSkipped,
         skippedChecks: report.skippedChecks,
         historyDisabled: report.historyDisabled,
+        relationships: report.relationships,
       });
       writeFileSync(args.mdPath, md, "utf8");
       console.log(`Report saved to ${args.mdPath}`);
@@ -1751,13 +1764,13 @@ function printIgnoreLists(titles, codes) {
   }
 
   if (args.plain) {
-    let out = renderPlain(displayFindings, { system, score: sc, scoreStatus: report.scoreStatus, scoreReasons: report.scoreReasons, assessment: report.assessment, scoreIdentity: report.identity?.scoreIdentity ?? null, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, history: report.historyRuns });
+    let out = renderPlain(displayFindings, { system, score: sc, scoreStatus: report.scoreStatus, scoreReasons: report.scoreReasons, assessment: report.assessment, scoreIdentity: report.identity?.scoreIdentity ?? null, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, history: report.historyRuns, relationships: report.relationships });
     if (args.profile) out += "\n" + formatPlainDurations(report.checkDurations);
     console.log(out);
     return report.verdict.exitCode;
   }
 
-  let out = await renderReport(displayFindings, { aiSummary: summary, system, score: sc, scoreStatus: report.scoreStatus, scoreReasons: report.scoreReasons, assessment: report.assessment, scoreIdentity: report.identity?.scoreIdentity ?? null, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, changeMessage: report.changeMessage, history: report.historyRuns, categoryByCheck });
+  let out = await renderReport(displayFindings, { aiSummary: summary, system, score: sc, scoreStatus: report.scoreStatus, scoreReasons: report.scoreReasons, assessment: report.assessment, scoreIdentity: report.identity?.scoreIdentity ?? null, scoreBreakdown: report.scoreBreakdown, scoreDelta: report.scoreDelta, newCount, fixedCount: report.fixedCount, unchanged: report.unchanged, ignoredCount: report.ignoredCount, checkErrors: report.checkErrors, checksRun: report.checksRun, checksSkipped: report.checksSkipped, checksAtomicSkipped: report.checksAtomicSkipped, skippedChecks: report.skippedChecks, historyDisabled: report.historyDisabled, firstRun: report.diffSinceLast?.firstRun === true, changeMessage: report.changeMessage, history: report.historyRuns, categoryByCheck, relationships: report.relationships });
   if (args.profile) out += "\n" + formatDurations(report.checkDurations);
   console.log(out);
   return report.verdict.exitCode;

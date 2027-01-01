@@ -31,10 +31,14 @@ function paneFindingHtml(f) {
       html += '<div class="dp-lowconf"><span class="sev-dot medium" aria-hidden="true"></span> Low confidence — may be a false positive</div>';
     }
   }
+  if (typeof findingImpactHtml === "function") html += findingImpactHtml(f);
   if (f.evidence) {
     html += evidenceDisclosureHtml(f, { idPrefix: "evp", dur, open: true });
   }
   html += remediationHtml(f, { ignore: true, report: true });
+  if (typeof findingInterpretationDetailsHtml === "function") html += findingInterpretationDetailsHtml(f);
+  if (typeof findingRelatedSignalsHtml === "function") html += findingRelatedSignalsHtml(f);
+  if (typeof storyChildrenHtml === "function") html += storyChildrenHtml(f);
   html += "</div>";
   return html;
 }

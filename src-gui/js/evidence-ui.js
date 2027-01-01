@@ -251,6 +251,7 @@ function remediationHtml(finding, { verified = null, ignore = false, report = fa
   }
   if (ignore) html += '<button data-ignore="' + esc(f.title || "") + '" title="Hide this finding in future runs">Dismiss</button>';
   if (report) html += '<a class="reportbtn" href="' + esc(wrongUrl(f)) + '" target="_blank" rel="noopener">Report</a>';
+  if (typeof findingRecommendationMetaHtml === "function") html += findingRecommendationMetaHtml(f);
   html += "</div>";
   return html;
 }

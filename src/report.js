@@ -68,8 +68,23 @@ function firstSentence(text) {
   return String(text || "").split(/(?<=\.)\s/)[0].trim();
 }
 
+function actionLabel(stateChange) {
+  return stateChange === "changes-state" ? "changes system state"
+    : stateChange === "read-only" ? "read-only"
+    : stateChange === "none" ? "no action"
+    : "state change not classified";
+}
+
+function privilegeLabel(privileges) {
+  return privileges === "yes" ? "elevated privileges required"
+    : privileges === "no" ? "no elevated privileges expected"
+    : privileges === "not-applicable" ? "no elevation needed"
+    : privileges === "may-be-required" ? "elevated privileges may be required"
+    : "privilege requirement unknown";
+}
+
 /** Render the full terminal report in American English. */
-export async function renderReport(findings, { aiSummary, system, score, scoreStatus = null, scoreReasons = [], assessment = null, scoreIdentity = null, scoreDelta, scoreBreakdown = [], newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, changeMessage = null, history = [], categoryByCheck = null, firstRun = false } = {}) {
+export async function renderReport(findings, { aiSummary, system, score, scoreStatus = null, scoreReasons = [], assessment = null, scoreIdentity = null, scoreDelta, scoreBreakdown = [], newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, changeMessage = null, history = [], categoryByCheck = null, firstRun = false, relationships = [] } = {}) {
   // system is required — the caller (cli.js) always has it; re-running
   // systemInfo() here would waste a handful of subprocess spawns.
   const info = system;
@@ -196,9 +211,13 @@ export async function renderReport(findings, { aiSummary, system, score, scoreSt
       n += 1;
       const badge = f.isNew ? (isTTY ? `${A.bold}${A.cyan}🆕 NEW${A.reset}` : "🆕 NEW") : "";
       const tag = cat(f) ? `[${cat(f)}] ` : "";
+      const interp = f.interpretation && typeof f.interpretation === "object" ? f.interpretation : null;
       out.push(`${n}. ${tag}${f.title}${badge ? `  ${badge}` : ""}`);
       if (f.confidence === "low") out.push("   ⚠ Low confidence — this finding may be a false positive.");
       if (f.detail) out.push(`   ${f.detail}`);
+      if (interp && interp.expected) out.push(`   Expected: ${interp.expected}`);
+      if (interp && interp.impact) out.push(`   Why it matters: ${interp.impact}`);
+      if (interp && interp.investigation) out.push(`   Investigate: ${clamp(interp.investigation, 240)}`);
       if (f.evidence) {
         out.push("");
         out.push("   Evidence:");
@@ -207,6 +226,20 @@ export async function renderReport(findings, { aiSummary, system, score, scoreSt
       if (f.fix) {
         out.push("");
         out.push(`   How to fix: ${f.fix}`);
+      }
+      if (interp && interp.recommendation) {
+        const rec = interp.recommendation;
+        if (rec.why) out.push(`   Why this step: ${clamp(rec.why, 220)}`);
+        out.push(`   Action: ${actionLabel(rec.stateChange)} · ${privilegeLabel(rec.privileges)}`);
+        if (rec.consequences) out.push(`   Consequences: ${clamp(rec.consequences, 260)}`);
+        if (rec.priority) out.push(`   Ordering: ${clamp(rec.priority, 200)}`);
+      }
+      if (interp && interp.verification) out.push(`   Verify: ${clamp(interp.verification, 220)}`);
+      if (interp && Array.isArray(interp.limitations) && interp.limitations.length) {
+        out.push(`   Limits: ${clamp(interp.limitations.join(" "), 280)}`);
+      }
+      if (f.interpretation && f.interpretation.evidenceStatus) {
+        out.push(`   Evidence status: ${f.interpretation.evidenceStatus}`);
       }
       out.push("");
     }
@@ -237,6 +270,30 @@ export async function renderReport(findings, { aiSummary, system, score, scoreSt
     // before it is the summary block.
     const firstSectionIdx = out.findIndex((l) => l.startsWith(SEV_LABEL[ordered[0].severity]));
     out.splice(firstSectionIdx >= 0 ? firstSectionIdx : out.length, 0, ...callout);
+  }
+  if (Array.isArray(relationships) && relationships.length > 0) {
+    const relLines = ["RELATED SIGNALS"];
+    for (const rel of relationships) {
+      if (!rel || typeof rel !== "object") continue;
+      const codes = Array.isArray(rel.codes) ? rel.codes : [];
+      relLines.push(`  ${rel.title} (${rel.kind}) · ${codes.join(", ")}`);
+      relLines.push(`    ${rel.summary}`);
+      const members = (Array.isArray(rel.members) ? rel.members : [])
+        .filter((m) => m && typeof m === "object");
+      if (members.length) relLines.push("    Members:");
+      for (const m of members) {
+        const status = m.evidenceStatus && m.evidenceStatus !== m.provenance ? ` · ${m.evidenceStatus}` : "";
+        relLines.push(`      - ${m.code || m.title || "finding"}${m.title && m.code ? ` — ${m.title}` : ""} [${m.severity || "unknown"} · ${m.provenance || "UNVERIFIED"}${status}]${m.findingId != null ? ` (#${m.findingId})` : ""}`);
+      }
+      relLines.push(`    Limit: ${rel.limitation}`);
+    }
+    if (relLines.length > 1) {
+      relLines.push("");
+      const firstSectionIdx = ordered.length
+        ? out.findIndex((l) => l.startsWith(SEV_LABEL[ordered[0].severity]))
+        : -1;
+      out.splice(firstSectionIdx >= 0 ? firstSectionIdx : out.length, 0, ...relLines);
+    }
   }
 
   out.push("──────────────────────────────");
@@ -274,6 +331,13 @@ export function renderTodo(findings) {
     n += 1;
     out.push(`${n}. [${f.severity}] ${f.title}`);
     out.push(`   ${f.fix}`);
+    const interp = f.interpretation && typeof f.interpretation === "object" ? f.interpretation : null;
+    const rec = interp && interp.recommendation && typeof interp.recommendation === "object" ? interp.recommendation : null;
+    if (rec) {
+      out.push(`   Action: ${actionLabel(rec.stateChange)} · ${privilegeLabel(rec.privileges)}`);
+      if (rec.consequences) out.push(`   Consequences: ${clamp(rec.consequences, 220)}`);
+      if (rec.verification) out.push(`   Verify: ${clamp(rec.verification, 200)}`);
+    }
     out.push("");
   }
   if (n === 0) out.push("Nothing to fix — no findings came with an action.");
@@ -286,7 +350,7 @@ export function renderTodo(findings) {
  * Metadata goes to `#` comment lines; each finding is one row of
  * `severity<TAB>number<TAB>title`, with `detail`/`fix` rows right after it.
  */
-export function renderPlain(findings, { system, score, scoreStatus = null, scoreReasons = [], assessment = null, scoreIdentity = null, scoreBreakdown = [], scoreDelta, newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, history = [], firstRun = false } = {}) {
+export function renderPlain(findings, { system, score, scoreStatus = null, scoreReasons = [], assessment = null, scoreIdentity = null, scoreBreakdown = [], scoreDelta, newCount, fixedCount, unchanged = 0, ignoredCount = 0, checkErrors = [], checksRun, checksSkipped, checksAtomicSkipped = 0, skippedChecks = [], historyDisabled = false, history = [], firstRun = false, relationships = [] } = {}) {
   const flat = (s) => String(s ?? "").replace(/\t/g, " ").replace(/\s*\n\s*/g, " | ").trim();
   const out = [];
   out.push("# linvisor");
@@ -318,6 +382,12 @@ export function renderPlain(findings, { system, score, scoreStatus = null, score
   if (typeof checksRun === "number") out.push(`# checks: ${checksRun}${checksSkipped > 0 ? ` (${checksSkipped} skipped)` : ""}${checksAtomicSkipped > 0 ? ` (${checksAtomicSkipped} not-applicable)` : ""}`);
   for (const e of checkErrors) out.push(`# failed: ${e.check} — ${flat(e.error)}`);
   for (const s of skippedChecks) out.push(`# skipped: ${s.id} — ${flat(s.reason)}`);
+  for (const rel of (Array.isArray(relationships) ? relationships : [])) {
+    if (!rel || typeof rel !== "object") continue;
+    const codes = Array.isArray(rel.codes) ? rel.codes : [];
+    out.push(`# related: ${flat(rel.id)} — ${flat(rel.title)} (${flat(rel.kind)}): ${flat(codes.join(", "))}`);
+    out.push(`# related-limit: ${flat(rel.id)} — ${flat(rel.limitation)}`);
+  }
   const counts = countBySeverity(findings);
   const high = counts.find((c) => c.severity === "high").count;
   const med = counts.find((c) => c.severity === "medium").count;
@@ -331,7 +401,23 @@ export function renderPlain(findings, { system, score, scoreStatus = null, score
       n += 1;
       out.push(`${sev}\t${n}\t${flat(f.title)}${f.isNew ? " (new)" : ""}`);
       if (f.detail) out.push(`detail\t${n}\t${flat(f.detail)}`);
+      if (f.interpretation) {
+        const interp = f.interpretation;
+        if (interp.evidenceStatus) out.push(`status\t${n}\t${flat(interp.evidenceStatus)}`);
+        if (interp.expected) out.push(`expected\t${n}\t${flat(interp.expected)}`);
+        if (interp.impact) out.push(`impact\t${n}\t${flat(interp.impact)}`);
+        if (interp.investigation) out.push(`investigate\t${n}\t${flat(interp.investigation)}`);
+      }
       if (f.fix) out.push(`fix\t${n}\t${flat(f.fix)}`);
+      if (f.interpretation && f.interpretation.recommendation) {
+        const rec = f.interpretation.recommendation;
+        out.push(`action\t${n}\t${flat(`${actionLabel(rec.stateChange)} · ${privilegeLabel(rec.privileges)}${rec.why ? ` · ${rec.why}` : ""}${rec.consequences ? ` · ${rec.consequences}` : ""}`)}`);
+        if (rec.priority) out.push(`order\t${n}\t${flat(rec.priority)}`);
+      }
+      if (f.interpretation && f.interpretation.verification) out.push(`verify\t${n}\t${flat(f.interpretation.verification)}`);
+      if (f.interpretation && Array.isArray(f.interpretation.limitations) && f.interpretation.limitations.length) {
+        out.push(`limits\t${n}\t${flat(f.interpretation.limitations.join(" | "))}`);
+      }
     }
   }
   return out.join("\n");

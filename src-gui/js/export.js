@@ -79,8 +79,17 @@ function scrub(text) {
     .replace(/\/run\/user\/\d+/g, "/run/user/<uid-redacted>");
 }
 function reportMarkdown(data) {
-  const { system = {}, findings = [] } = data;
+  const { system = {}, findings = [], relationships = [] } = data;
   const lines = [];
+  const actionLabel = (stateChange) => stateChange === "changes-state" ? "changes system state"
+    : stateChange === "read-only" ? "read-only"
+    : stateChange === "none" ? "no action"
+    : "state change not classified";
+  const privilegeLabel = (privileges) => privileges === "yes" ? "elevated privileges required"
+    : privileges === "no" ? "no elevated privileges expected"
+    : privileges === "not-applicable" ? "no elevation needed"
+    : privileges === "may-be-required" ? "elevated privileges may be required"
+    : "privilege requirement unknown";
   // Markdown viewers (GitHub, VSCode…) render emoji from their own fonts,
   // so the stethoscope is safe — and wanted — here, unlike inside the app UI.
   lines.push("# \u{1fa7a} LinVisor report");
@@ -106,14 +115,55 @@ function reportMarkdown(data) {
     lines.push("");
     for (const f of group) {
       count++;
+      const interp = f.interpretation && typeof f.interpretation === "object" && !Array.isArray(f.interpretation)
+        ? f.interpretation : null;
       lines.push((count) + ". **" + scrub(f.title || "") + "**" + (f.code ? " (`" + scrub(f.code) + "`)" : ""));
       if (f.detail) lines.push("   - Detail: " + scrub(f.detail));
+      if (interp && interp.evidenceStatus) lines.push("   - Evidence status: " + scrub(interp.evidenceStatus));
+      if (interp && interp.expected) lines.push("   - Expected: " + scrub(interp.expected));
+      if (interp && interp.impact) lines.push("   - Why it matters: " + scrub(interp.impact));
+      if (interp && interp.investigation) lines.push("   - Investigate: " + scrub(interp.investigation));
       if (f.evidence) lines.push("   - Evidence: " + scrub(f.evidence));
       if (f.fix) lines.push("   - Fix: " + scrub(f.fix));
+      const rec = interp && interp.recommendation && typeof interp.recommendation === "object"
+        && !Array.isArray(interp.recommendation) ? interp.recommendation : null;
+      if (rec) {
+        if (rec.why) lines.push("   - Why this step: " + scrub(rec.why));
+        lines.push("   - Action: " + scrub(actionLabel(rec.stateChange)) + " · " + scrub(privilegeLabel(rec.privileges)));
+        if (rec.consequences) lines.push("   - Consequences: " + scrub(rec.consequences));
+        if (rec.priority) lines.push("   - Ordering: " + scrub(rec.priority));
+      }
+      if (interp && interp.verification) lines.push("   - Verify: " + scrub(interp.verification));
+      for (const lim of (interp && Array.isArray(interp.limitations) ? interp.limitations : [])) {
+        lines.push("   - Limit: " + scrub(lim));
+      }
       lines.push("");
     }
   }
   if (!count) lines.push("No findings.");
+  if (Array.isArray(relationships) && relationships.length > 0) {
+    const relLines = [];
+    for (const rel of relationships) {
+      if (!rel || typeof rel !== "object") continue;
+      const codes = Array.isArray(rel.codes) ? rel.codes : [];
+      relLines.push("- **" + scrub(rel.title || "Related signals") + "** (" + scrub(rel.kind || "relationship") + ") — " +
+        codes.map((c) => "`" + scrub(c) + "`").join(", "));
+      relLines.push("  " + scrub(rel.summary || ""));
+      for (const m of (Array.isArray(rel.members) ? rel.members : [])) {
+        if (!m || typeof m !== "object") continue;
+        const status = m.evidenceStatus && m.evidenceStatus !== m.provenance ? ", " + scrub(m.evidenceStatus) : "";
+        relLines.push("  - Member `" + scrub(m.code || "") + "`: " + scrub(m.title || "") +
+          " (" + scrub(m.severity || "unknown") + ", " + scrub(m.provenance || "UNVERIFIED") + status + ")");
+      }
+      relLines.push("  *Limit:* " + scrub(rel.limitation || ""));
+    }
+    if (relLines.length > 0) {
+      lines.push("");
+      lines.push("## Related diagnostic signals");
+      lines.push("");
+      lines.push(...relLines);
+    }
+  }
   return lines.join("\n");
 }
 function downloadMarkdown(data) {

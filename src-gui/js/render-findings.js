@@ -32,6 +32,7 @@ function renderCard(f, sev, opts = {}) {
     if (rest) html += '<div class="detail" style="margin-top:8px;color:var(--muted)"><span style="font-weight:600;color:var(--text)">More context:</span> ' + esc(rest) + '</div>';
     if (f.confidence === "low") html += '<div style="font-size:11px;color:var(--muted2);margin-top:6px;display:flex;gap:6px;align-items:center"><span style="width:6px;height:6px;border-radius:50%;background:var(--yellow);display:inline-block"></span> Low confidence — may be a false positive</div>';
   }
+  if (typeof findingImpactHtml === "function") html += findingImpactHtml(f);
 
   if (f.evidence) {
     html += evidenceDisclosureHtml(f, {
@@ -44,6 +45,9 @@ function renderCard(f, sev, opts = {}) {
   }
 
   html += remediationHtml(f, { ignore: true, report: true });
+  if (typeof findingInterpretationDetailsHtml === "function") html += findingInterpretationDetailsHtml(f);
+  if (typeof findingRelatedSignalsHtml === "function") html += findingRelatedSignalsHtml(f);
+  if (typeof storyChildrenHtml === "function") html += storyChildrenHtml(f);
 
   html += "</div></details>";
   return html;

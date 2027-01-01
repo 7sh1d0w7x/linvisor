@@ -18,6 +18,8 @@ the CLI output and `src-gui/index.html`):
 | Skipped checks | `skipped as not applicable on this immutable system (…)` | `# skipped:` | `skippedChecks[]` | "Skipped checks" section |
 | Failed checks | `⚠ N check(s) failed to run: ids` | `# failed:` | `checkErrors[]` | "Failed checks" section |
 | Ignore hint | `N finding(s) hidden by your ignore patterns.` | `# ignored:` | `ignoredCount` | (hidden by design) |
+| Finding interpretation | `Expected:`, `Why it matters:`, `Investigate:`, `Why this step:`, `Action:`, `Consequences:`, `Ordering:`, `Verify:`, `Limits:`, `Evidence status:` lines when interpretation is present | `status`/`expected`/`impact`/`investigate`/`action`/`order`/`verify`/`limits` rows | `findings[].interpretation` | card / detail pane / Diagnostics disclosure blocks; GUI Markdown export |
+| Diagnostic relationships | `RELATED SIGNALS` block with member links when groups exist | `# related:` / `# related-limit:` comments | `relationships[]` with member code/id/evidence | Related diagnostic signals disclosure; individual findings and story children stay visible; GUI Markdown export |
 
 ## State matrix
 

@@ -35,6 +35,7 @@ const CSS_ORDER = [
   "modern.css",      // contemporary skin layer (surfaces, controls, elevation)
   "redesign.css",    // VISUAL-001 premium workspace compositions (loaded after skin)
   "onboarding.css",  // first-run welcome guide overlay (theme tokens only)
+  "intelligence.css", // finding interpretation & relationship disclosures
   "print.css",       // print styles
 ];
 
@@ -43,6 +44,7 @@ const JS_ORDER = [
   "state.js",          // shared constants (SEV, POLL_MS, …)
   "api.js",            // fetchReport/History/Checks, STATIC_DATA flag
   "evidence-ui.js",    // outcomes/provenance/assessment/evidence/remediation helpers
+  "ui-intelligence.js", // finding interpretation + relationship disclosures
   "clipboard.js",      // copyText
   "ui-toast.js",
   "ui-modal.js",       // shared modal shell (checks matrix, help)

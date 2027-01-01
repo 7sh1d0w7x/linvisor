@@ -584,6 +584,8 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
   }
   html += diagDetailSection("3. Evidence", evidence);
 
+  const findingInterp = finding && finding.interpretation && typeof finding.interpretation === "object"
+    ? finding.interpretation : null;
   html += diagDetailSection("4. Evidence completeness",
     '<div class="dp-body"><div class="detail">' +
       '<span class="evidence-flag ' + comp.cls + '">' + esc(comp.text) + "</span>" +
@@ -592,7 +594,11 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
         : outcome.evidenceComplete === false
           ? " The check did not report complete evidence; this result is not treated as clean."
           : " Completeness metadata was not supplied; no completeness claim is made.") +
-    "</div></div>");
+    "</div>" +
+    (findingInterp && findingInterp.evidenceStatus
+      ? '<div class="detail"><b>Evidence status:</b> <span class="intel-chip intel-status">' + esc(findingInterp.evidenceStatus) + "</span></div>"
+      : "") +
+    "</div>");
 
   let provenanceBody;
   if (finding) {
@@ -617,6 +623,8 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
       '<div class="detail"><b>Severity:</b> ' + esc(SEV_NAMES[sev] || sev) + "</div>" +
       (finding.urgency ? '<div class="detail"><b>Urgency:</b> ' + esc(String(finding.urgency)) + "</div>" : "") +
       (finding.confidence ? '<div class="detail"><b>Confidence:</b> ' + esc(String(finding.confidence)) + "</div>" : "") +
+      (findingInterp && findingInterp.expected ? '<div class="detail"><b>Expected state:</b> ' + esc(findingInterp.expected) + "</div>" : "") +
+      (findingInterp && findingInterp.impact ? '<div class="detail"><b>Why it matters:</b> ' + esc(findingInterp.impact) + "</div>" : "") +
       (!finding.urgency && !finding.confidence ? '<div class="diag-muted">No urgency or confidence metadata supplied.</div>' : "") +
       "</div>";
   } else {
@@ -640,6 +648,20 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
   } else availability = "No automated remediation was supplied for this finding.";
   html += diagDetailSection("8. Remediation availability",
     '<div class="dp-body"><div class="detail">' + esc(availability) + "</div></div>");
+
+  if (findingInterp) {
+    html += diagDetailSection("9. Verification",
+      '<div class="dp-body"><div class="detail">' + esc(findingInterp.verification || "No verification guidance supplied.") + "</div></div>");
+    const limits = Array.isArray(findingInterp.limitations) ? findingInterp.limitations : [];
+    html += diagDetailSection("10. Known limitations",
+      '<div class="dp-body">' +
+        (limits.length
+          ? '<ul class="intel-limits">' + limits.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ul>"
+          : '<div class="diag-muted">No additional limitations were supplied.</div>') +
+      "</div>");
+    const related = typeof findingRelatedSignalsHtml === "function" ? findingRelatedSignalsHtml(finding, data) : "";
+    if (related) html += diagDetailSection("11. Related findings", '<div class="dp-body">' + related + "</div>");
+  }
 
   return html;
 }

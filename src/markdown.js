@@ -46,9 +46,19 @@ export function renderMarkdown(findings, {
   checksAtomicSkipped = 0,
   skippedChecks = [],
   historyDisabled = false,
+  relationships = [],
   version,
 } = {}) {
   const s = (t) => scrub(t) ?? "";
+  const actionLabel = (stateChange) => stateChange === "changes-state" ? "changes system state"
+    : stateChange === "read-only" ? "read-only"
+    : stateChange === "none" ? "no action"
+    : "state change not classified";
+  const privilegeLabel = (privileges) => privileges === "yes" ? "elevated privileges required"
+    : privileges === "no" ? "no elevated privileges expected"
+    : privileges === "not-applicable" ? "no elevation needed"
+    : privileges === "may-be-required" ? "elevated privileges may be required"
+    : "privilege requirement unknown";
   const out = [];
   out.push("# LinVisor report");
   out.push("");
@@ -127,8 +137,13 @@ export function renderMarkdown(findings, {
       numbered.push(f);
       const badge = f.isNew ? " — 🆕 NEW" : "";
       const code = f.code ? ` \`${f.code}\`` : "";
+      const interp = f.interpretation && typeof f.interpretation === "object" ? f.interpretation : null;
       out.push(`${n}. **${s(f.title)}**${code}${badge}`);
       if (f.detail) out.push(`   ${s(f.detail)}`);
+      if (interp && interp.expected) out.push(`   *Expected:* ${s(interp.expected)}`);
+      if (interp && interp.impact) out.push(`   *Why it matters:* ${s(interp.impact)}`);
+      if (interp && interp.investigation) out.push(`   *Investigate:* ${s(interp.investigation)}`);
+      if (interp && interp.evidenceStatus) out.push(`   *Evidence status:* ${s(interp.evidenceStatus)}`);
       if (f.confidence === "low") out.push("   *⚠ Low confidence — may be a false positive.*");
       if (f.evidence) {
         out.push("   *Evidence:*");
@@ -137,6 +152,17 @@ export function renderMarkdown(findings, {
         out.push("   ```");
       }
       if (f.fix) out.push(`   *How to fix:* ${s(f.fix)}`);
+      if (interp && interp.recommendation) {
+        const rec = interp.recommendation;
+        if (rec.why) out.push(`   *Why this step:* ${s(rec.why)}`);
+        out.push(`   *Action:* ${s(actionLabel(rec.stateChange))} · ${s(privilegeLabel(rec.privileges))}`);
+        if (rec.consequences) out.push(`   *Consequences:* ${s(rec.consequences)}`);
+        if (rec.priority) out.push(`   *Ordering:* ${s(rec.priority)}`);
+      }
+      if (interp && interp.verification) out.push(`   *Verify:* ${s(interp.verification)}`);
+      if (interp && Array.isArray(interp.limitations) && interp.limitations.length) {
+        for (const lim of interp.limitations) out.push(`   *Limit:* ${s(lim)}`);
+      }
       out.push("");
     }
   }
@@ -157,6 +183,28 @@ export function renderMarkdown(findings, {
     out.push("");
     out.push(`**▶ START HERE → finding ${firstFix + 1} (${s(numbered[firstFix].title)}).** Everything is a suggestion: LinVisor only reads your system — run each fix yourself.`);
     out.push("");
+  }
+
+  if (Array.isArray(relationships) && relationships.length > 0) {
+    const relLines = [];
+    for (const rel of relationships) {
+      if (!rel || typeof rel !== "object") continue;
+      const codes = Array.isArray(rel.codes) ? rel.codes : [];
+      relLines.push(`- **${s(rel.title)}** (${s(rel.kind || "relationship")}) — ${codes.map((c) => `\`${s(c)}\``).join(", ")}`);
+      relLines.push(`  ${s(rel.summary)}`);
+      for (const m of (Array.isArray(rel.members) ? rel.members : [])) {
+        if (!m || typeof m !== "object") continue;
+        const status = m.evidenceStatus && m.evidenceStatus !== m.provenance ? `, ${s(m.evidenceStatus)}` : "";
+        relLines.push(`  - Member \`${s(m.code || "")}\`: ${s(m.title || "")} (${s(m.severity || "unknown")}, ${s(m.provenance || "UNVERIFIED")}${status})`);
+      }
+      relLines.push(`  *Limit:* ${s(rel.limitation)}`);
+    }
+    if (relLines.length > 0) {
+      out.push("## Related diagnostic signals");
+      out.push("");
+      out.push(...relLines);
+      out.push("");
+    }
   }
 
   if (skippedChecks.length > 0) {

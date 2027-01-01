@@ -5776,6 +5776,79 @@ body.onboarding-open { overflow: hidden; }
 }
 
 
+/* ── intelligence.css ── */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* === Finding intelligence & diagnostic relationships ===
+   Additive detail blocks on cards and diagnostics. Token-only, no layout
+   redesign; advanced detail stays behind native disclosures. */
+
+.intel-impact { margin-top: 7px; }
+.intel-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.intel-chip.is-state { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 34%, var(--border)); }
+.intel-chip.is-readonly { color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, var(--border)); }
+.intel-status { font-family: var(--mono); font-size: 9px; letter-spacing: .04em; }
+.intel-rec-meta { display: flex; flex-wrap: wrap; gap: 5px; margin: 7px 0 0; }
+.fix > .intel-rec-meta, .fix > .intel-details { flex: 1 1 100%; }
+.intel-details { margin-top: 9px; border-top: 1px solid var(--border); padding-top: 7px; }
+.intel-details > summary { cursor: pointer; font-size: 11px; font-weight: 600; color: var(--muted); }
+.intel-details > summary:focus-visible, .story-children > summary:focus-visible, .story-child > summary:focus-visible, .intel-member-ev > summary:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px;
+}
+.intel-body { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.intel-body b { color: var(--text); font-weight: 600; }
+.intel-limits { margin: 4px 0 0; padding-left: 18px; }
+.intel-limits li + li { margin-top: 3px; }
+.intel-muted { color: var(--muted2); font-size: 11px; }
+.intel-relation { border-left: 2px solid var(--border); padding-left: 9px; margin-top: 8px; }
+.intel-relation:first-child { margin-top: 0; }
+.intel-relation-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.intel-rel-kind { font-family: var(--mono); font-size: 9px; color: var(--muted2); }
+.intel-relation-copy { margin-top: 2px; }
+.intel-relation-limit { margin-top: 2px; font-size: 10.5px; color: var(--muted2); }
+.intel-member-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.intel-member { border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); padding: 6px 8px; }
+.intel-member-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.intel-member-title { color: var(--text); font-weight: 600; flex: 1 1 150px; min-width: 0; }
+.intel-sev, .intel-member-code, .intel-member-prov {
+  font-family: var(--mono); font-size: 9px; color: var(--muted2);
+}
+.intel-sev[data-severity="high"] { color: var(--red); }
+.intel-sev[data-severity="medium"] { color: var(--yellow); }
+.intel-sev[data-severity="info"] { color: var(--blue); }
+.intel-member-ev { margin-top: 5px; }
+.intel-member-ev > summary { cursor: pointer; font-size: 10px; color: var(--muted2); }
+.intel-member-ev pre {
+  margin: 5px 0 0; padding: 7px 8px; max-height: 160px; overflow: auto;
+  background: var(--evidence-bg); border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); font-family: var(--mono); font-size: 10px; white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.story-children { margin-top: 9px; border-top: 1px solid var(--border); padding-top: 7px; }
+.story-children > summary { cursor: pointer; font-size: 11px; font-weight: 600; color: var(--muted); }
+.story-child-list { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.story-child { border: 1px solid var(--border); border-radius: 9px; background: var(--bg2); padding: 5px 8px; }
+.story-child > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 11.5px; }
+.story-child h4 { margin: 0; font-size: 11.5px; font-weight: 600; color: var(--text); flex: 1 1 140px; min-width: 0; }
+.story-child-body { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.intel-member-inspect { font-size: 10.5px; }
+@media (max-width: 700px) {
+  .intel-member-title { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intel-details > summary, .story-children > summary, .story-child > summary { scroll-behavior: auto; }
+}
+
+
 /* ── print.css ── */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* === Print ===
@@ -7031,6 +7104,7 @@ function remediationHtml(finding, { verified = null, ignore = false, report = fa
   }
   if (ignore) html += '<button data-ignore="' + esc(f.title || "") + '" title="Hide this finding in future runs">Dismiss</button>';
   if (report) html += '<a class="reportbtn" href="' + esc(wrongUrl(f)) + '" target="_blank" rel="noopener">Report</a>';
+  if (typeof findingRecommendationMetaHtml === "function") html += findingRecommendationMetaHtml(f);
   html += "</div>";
   return html;
 }
@@ -7090,6 +7164,174 @@ function outcomeCoverageHtml(outcomes) {
       '<span class="covleg unknown"><b>' + counts.unknown + "</b> unknown</span>" +
       '<span class="covleg skipped"><b>' + counts.skipped + "</b> skipped</span>" +
     "</div></div>";
+}
+
+
+/* ── ui-intelligence.js ── */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/* === Finding intelligence ===
+   Renders the additive, server-provided interpretation block on finding cards,
+   detail panes and Diagnostics. All dynamic text is escaped; missing metadata
+   renders nothing rather than inventing an explanation. */
+
+function findingInterpretation(f) {
+  const interp = f && f.interpretation;
+  return interp && typeof interp === "object" && !Array.isArray(interp) ? interp : null;
+}
+
+function findingEvidenceStatus(f) {
+  const interp = findingInterpretation(f);
+  if (interp && typeof interp.evidenceStatus === "string") return interp.evidenceStatus;
+  return findingProvenance(f);
+}
+
+function findingImpactHtml(f) {
+  const interp = findingInterpretation(f);
+  if (!interp || !interp.impact) return "";
+  return '<div class="detail intel-impact"><b>Why it matters:</b> ' + esc(interp.impact) + "</div>";
+}
+
+function intelValidSeverity(severity) {
+  return severity === "high" || severity === "medium" || severity === "info" ? severity : null;
+}
+
+function intelSeverityListHtml(severity) {
+  const sev = intelValidSeverity(severity);
+  return '<span class="intel-sev" data-severity="' + esc(sev || "unknown") + '">' +
+    esc(sev ? (SEV_NAMES[sev] || sev) : "Severity unknown") + "</span>";
+}
+
+function findingRecommendationMetaHtml(f) {
+  const interp = findingInterpretation(f);
+  const rec = interp && interp.recommendation && typeof interp.recommendation === "object"
+    && !Array.isArray(interp.recommendation) ? interp.recommendation : null;
+  if (!rec) return "";
+  const stateLabel = rec.stateChange === "read-only" ? "Read-only"
+    : rec.stateChange === "changes-state" ? "Changes system state"
+    : rec.stateChange === "none" ? "No action"
+    : "Action effect unknown";
+  const stateClass = rec.stateChange === "changes-state" ? " is-state"
+    : rec.stateChange === "read-only" ? " is-readonly" : "";
+  const privLabel = rec.privileges === "yes" ? "Elevated privileges required"
+    : rec.privileges === "no" ? "No elevated privileges expected"
+    : rec.privileges === "may-be-required" ? "Elevated privileges may be required"
+    : rec.privileges === "not-applicable" ? "No privilege requirement"
+    : "Privilege requirement unknown";
+  const meta = [];
+  if (interp.evidenceStatus) meta.push('<span class="intel-chip intel-status">' + esc(interp.evidenceStatus) + "</span>");
+  if (rec.stateChange) meta.push('<span class="intel-chip' + stateClass + '">' + esc(stateLabel) + "</span>");
+  if (rec.privileges) meta.push('<span class="intel-chip">' + esc(privLabel) + "</span>");
+  if (rec.safeFixAvailable === true) meta.push('<span class="intel-chip">Built-in fix plan available</span>');
+  const rows = [];
+  if (rec.summary && rec.summary !== f.fix) rows.push("<div><b>Recommendation:</b> " + esc(rec.summary) + "</div>");
+  if (rec.why) rows.push("<div><b>Why this step:</b> " + esc(rec.why) + "</div>");
+  if (rec.investigate) rows.push("<div><b>Investigate:</b> " + esc(rec.investigate) + "</div>");
+  if (rec.consequences) rows.push("<div><b>Consequences:</b> " + esc(rec.consequences) + "</div>");
+  if (rec.verification) rows.push("<div><b>Verify:</b> " + esc(rec.verification) + "</div>");
+  if (rec.priority) rows.push("<div><b>Ordering:</b> " + esc(rec.priority) + "</div>");
+  return '<div class="intel-rec-meta">' + meta.join("") + "</div>" +
+    (rows.length
+      ? '<details class="intel-details"><summary>Why this step, action impact &amp; verification</summary>' +
+        '<div class="intel-body">' + rows.join("") + "</div></details>"
+      : "");
+}
+
+function findingInterpretationDetailsHtml(f) {
+  const interp = findingInterpretation(f);
+  if (!interp) return "";
+  const rows = [];
+  if (interp.expected) rows.push("<div><b>Expected state:</b> " + esc(interp.expected) + "</div>");
+  if (interp.investigation) rows.push("<div><b>What to investigate:</b> " + esc(interp.investigation) + "</div>");
+  if (interp.verification) rows.push("<div><b>Verification:</b> " + esc(interp.verification) + "</div>");
+  if (Array.isArray(interp.limitations) && interp.limitations.length) {
+    rows.push('<div><b>Known limitations:</b><ul class="intel-limits">' +
+      interp.limitations.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ul></div>");
+  }
+  if (!rows.length) return "";
+  return '<details class="intel-details"><summary>Evidence status, expectations &amp; limitations</summary>' +
+    '<div class="intel-body"><div><b>Evidence status:</b> ' + esc(interp.evidenceStatus || findingEvidenceStatus(f)) + "</div>" +
+    rows.join("") + "</div></details>";
+}
+
+function findingRelatedCodes(f) {
+  const codes = new Set();
+  if (f && typeof f.code === "string") codes.add(f.code);
+  if (f && Array.isArray(f.children)) {
+    for (const c of f.children) if (c && typeof c.code === "string") codes.add(c.code);
+  }
+  return codes;
+}
+
+function findingRelatedSignalsHtml(f, data) {
+  const codes = findingRelatedCodes(f);
+  if (!codes.size) return "";
+  const report = data || (typeof lastData !== "undefined" && lastData ? lastData : null)
+    || (typeof lastReportData !== "undefined" && lastReportData ? lastReportData : null);
+  const relations = report && Array.isArray(report.relationships) ? report.relationships : [];
+  const matches = relations.filter((rel) => rel && Array.isArray(rel.members) &&
+    rel.members.some((m) => m && codes.has(m.code)));
+  if (!matches.length) return "";
+  const groups = matches.map((rel) => {
+    const members = (rel.members || []).map((m) => {
+      const check = m.check || "";
+      const code = m.code || "";
+      const inspect = check || code
+        ? '<button type="button" class="ov-link intel-member-inspect" data-ov-detail-check="' + esc(check) +
+          '" data-ov-detail-code="' + esc(code) + '">Inspect</button>'
+        : "";
+      const ev = m.evidence
+        ? '<details class="intel-member-ev"><summary>Evidence</summary><pre>' + esc(m.evidence) + "</pre></details>"
+        : '<div class="intel-muted">No raw evidence supplied for this member.</div>';
+      return '<li class="intel-member"><div class="intel-member-head">' +
+        intelSeverityListHtml(m.severity) +
+        '<span class="intel-member-title">' + esc(m.title || m.code || "Finding") + "</span>" +
+        (m.code ? '<code class="intel-member-code">' + esc(m.code) + "</code>" : "") +
+        (m.provenance ? '<span class="intel-member-prov">' + esc(m.provenance) + "</span>" : "") +
+        (m.evidenceStatus && m.evidenceStatus !== m.provenance ? '<span class="intel-member-prov">' + esc(m.evidenceStatus) + "</span>" : "") +
+        inspect + "</div>" + ev + "</li>";
+    }).join("");
+    return '<div class="intel-relation"><div class="intel-relation-head"><b>' + esc(rel.title || rel.id || "Related signals") +
+      '</b><span class="intel-rel-kind">' + esc(rel.kind || "relationship") + "</span></div>" +
+      '<div class="intel-relation-copy">' + esc(rel.summary || "") + "</div>" +
+      '<div class="intel-relation-limit">' + esc(rel.limitation || "Related findings only; not a confirmed shared cause.") + "</div>" +
+      '<ul class="intel-member-list">' + members + "</ul></div>";
+  }).join("");
+  return '<details class="intel-details intel-relations"><summary>Related diagnostic signals (' + matches.length + ')</summary>' +
+    '<div class="intel-body">' + groups + "</div></details>";
+}
+
+function storyChildrenHtml(f) {
+  if (!f || !Array.isArray(f.children) || f.children.length === 0) return "";
+  const prefix = "stc-" + String(f.code || "story").replace(/[^a-zA-Z0-9_-]+/g, "-");
+  const rows = f.children.map((child, i) => {
+    const c = child && typeof child === "object" && !Array.isArray(child) ? child : {};
+    const sev = intelValidSeverity(c.severity);
+    const evidence = c.evidence ? evidenceDisclosureHtml(c, { idPrefix: prefix, index: i }) : "";
+    const detail = c.detail ? '<div class="detail">' + esc(c.detail) + "</div>" : "";
+    const low = c.confidence === "low"
+      ? '<div class="intel-muted">Low confidence — may be a false positive</div>' : "";
+    const inspect = c.check || c.code
+      ? '<button type="button" class="ov-link intel-member-inspect" data-ov-detail-check="' + esc(c.check || "") +
+        '" data-ov-detail-code="' + esc(c.code || "") + '">Inspect</button>'
+      : "";
+    const fix = c.fix
+      ? '<div class="detail"><b>Suggested next step:</b> ' + cmdCode(c.fix) + "</div>"
+        + findingRecommendationMetaHtml(c)
+      : "";
+    return '<details class="story-child"><summary>' +
+      '<span class="sevicon" data-sev="' + esc(sev || "unknown") + '" aria-hidden="true">' + (sev ? (SEV_ICONS[sev] || "") : "") + "</span>" +
+      "<h4>" + esc(c.title || c.code || "Finding") + "</h4>" +
+      (c.code ? '<code class="intel-member-code">' + esc(c.code) + "</code>" : "") +
+      provenanceBadge(c) +
+      "</summary>" +
+      '<div class="story-child-body">' + detail + low + evidence +
+      fix +
+      (findingInterpretation(c) ? findingImpactHtml(c) + findingInterpretationDetailsHtml(c) : "") +
+      inspect +
+      "</div></details>";
+  }).join("");
+  return '<details class="story-children"><summary>Original findings in this correlation (' + f.children.length + ")</summary>" +
+    '<div class="story-child-list">' + rows + "</div></details>";
 }
 
 
@@ -9839,10 +10081,14 @@ function paneFindingHtml(f) {
       html += '<div class="dp-lowconf"><span class="sev-dot medium" aria-hidden="true"></span> Low confidence — may be a false positive</div>';
     }
   }
+  if (typeof findingImpactHtml === "function") html += findingImpactHtml(f);
   if (f.evidence) {
     html += evidenceDisclosureHtml(f, { idPrefix: "evp", dur, open: true });
   }
   html += remediationHtml(f, { ignore: true, report: true });
+  if (typeof findingInterpretationDetailsHtml === "function") html += findingInterpretationDetailsHtml(f);
+  if (typeof findingRelatedSignalsHtml === "function") html += findingRelatedSignalsHtml(f);
+  if (typeof storyChildrenHtml === "function") html += storyChildrenHtml(f);
   html += "</div>";
   return html;
 }
@@ -10822,6 +11068,8 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
   }
   html += diagDetailSection("3. Evidence", evidence);
 
+  const findingInterp = finding && finding.interpretation && typeof finding.interpretation === "object"
+    ? finding.interpretation : null;
   html += diagDetailSection("4. Evidence completeness",
     '<div class="dp-body"><div class="detail">' +
       '<span class="evidence-flag ' + comp.cls + '">' + esc(comp.text) + "</span>" +
@@ -10830,7 +11078,11 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
         : outcome.evidenceComplete === false
           ? " The check did not report complete evidence; this result is not treated as clean."
           : " Completeness metadata was not supplied; no completeness claim is made.") +
-    "</div></div>");
+    "</div>" +
+    (findingInterp && findingInterp.evidenceStatus
+      ? '<div class="detail"><b>Evidence status:</b> <span class="intel-chip intel-status">' + esc(findingInterp.evidenceStatus) + "</span></div>"
+      : "") +
+    "</div>");
 
   let provenanceBody;
   if (finding) {
@@ -10855,6 +11107,8 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
       '<div class="detail"><b>Severity:</b> ' + esc(SEV_NAMES[sev] || sev) + "</div>" +
       (finding.urgency ? '<div class="detail"><b>Urgency:</b> ' + esc(String(finding.urgency)) + "</div>" : "") +
       (finding.confidence ? '<div class="detail"><b>Confidence:</b> ' + esc(String(finding.confidence)) + "</div>" : "") +
+      (findingInterp && findingInterp.expected ? '<div class="detail"><b>Expected state:</b> ' + esc(findingInterp.expected) + "</div>" : "") +
+      (findingInterp && findingInterp.impact ? '<div class="detail"><b>Why it matters:</b> ' + esc(findingInterp.impact) + "</div>" : "") +
       (!finding.urgency && !finding.confidence ? '<div class="diag-muted">No urgency or confidence metadata supplied.</div>' : "") +
       "</div>";
   } else {
@@ -10878,6 +11132,20 @@ function diagnosticDetailHtml(data, checkId, findingCode, catalog) {
   } else availability = "No automated remediation was supplied for this finding.";
   html += diagDetailSection("8. Remediation availability",
     '<div class="dp-body"><div class="detail">' + esc(availability) + "</div></div>");
+
+  if (findingInterp) {
+    html += diagDetailSection("9. Verification",
+      '<div class="dp-body"><div class="detail">' + esc(findingInterp.verification || "No verification guidance supplied.") + "</div></div>");
+    const limits = Array.isArray(findingInterp.limitations) ? findingInterp.limitations : [];
+    html += diagDetailSection("10. Known limitations",
+      '<div class="dp-body">' +
+        (limits.length
+          ? '<ul class="intel-limits">' + limits.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ul>"
+          : '<div class="diag-muted">No additional limitations were supplied.</div>') +
+      "</div>");
+    const related = typeof findingRelatedSignalsHtml === "function" ? findingRelatedSignalsHtml(finding, data) : "";
+    if (related) html += diagDetailSection("11. Related findings", '<div class="dp-body">' + related + "</div>");
+  }
 
   return html;
 }
@@ -14091,8 +14359,17 @@ function scrub(text) {
     .replace(/\/run\/user\/\d+/g, "/run/user/<uid-redacted>");
 }
 function reportMarkdown(data) {
-  const { system = {}, findings = [] } = data;
+  const { system = {}, findings = [], relationships = [] } = data;
   const lines = [];
+  const actionLabel = (stateChange) => stateChange === "changes-state" ? "changes system state"
+    : stateChange === "read-only" ? "read-only"
+    : stateChange === "none" ? "no action"
+    : "state change not classified";
+  const privilegeLabel = (privileges) => privileges === "yes" ? "elevated privileges required"
+    : privileges === "no" ? "no elevated privileges expected"
+    : privileges === "not-applicable" ? "no elevation needed"
+    : privileges === "may-be-required" ? "elevated privileges may be required"
+    : "privilege requirement unknown";
   // Markdown viewers (GitHub, VSCode…) render emoji from their own fonts,
   // so the stethoscope is safe — and wanted — here, unlike inside the app UI.
   lines.push("# \u{1fa7a} LinVisor report");
@@ -14118,14 +14395,55 @@ function reportMarkdown(data) {
     lines.push("");
     for (const f of group) {
       count++;
+      const interp = f.interpretation && typeof f.interpretation === "object" && !Array.isArray(f.interpretation)
+        ? f.interpretation : null;
       lines.push((count) + ". **" + scrub(f.title || "") + "**" + (f.code ? " (`" + scrub(f.code) + "`)" : ""));
       if (f.detail) lines.push("   - Detail: " + scrub(f.detail));
+      if (interp && interp.evidenceStatus) lines.push("   - Evidence status: " + scrub(interp.evidenceStatus));
+      if (interp && interp.expected) lines.push("   - Expected: " + scrub(interp.expected));
+      if (interp && interp.impact) lines.push("   - Why it matters: " + scrub(interp.impact));
+      if (interp && interp.investigation) lines.push("   - Investigate: " + scrub(interp.investigation));
       if (f.evidence) lines.push("   - Evidence: " + scrub(f.evidence));
       if (f.fix) lines.push("   - Fix: " + scrub(f.fix));
+      const rec = interp && interp.recommendation && typeof interp.recommendation === "object"
+        && !Array.isArray(interp.recommendation) ? interp.recommendation : null;
+      if (rec) {
+        if (rec.why) lines.push("   - Why this step: " + scrub(rec.why));
+        lines.push("   - Action: " + scrub(actionLabel(rec.stateChange)) + " · " + scrub(privilegeLabel(rec.privileges)));
+        if (rec.consequences) lines.push("   - Consequences: " + scrub(rec.consequences));
+        if (rec.priority) lines.push("   - Ordering: " + scrub(rec.priority));
+      }
+      if (interp && interp.verification) lines.push("   - Verify: " + scrub(interp.verification));
+      for (const lim of (interp && Array.isArray(interp.limitations) ? interp.limitations : [])) {
+        lines.push("   - Limit: " + scrub(lim));
+      }
       lines.push("");
     }
   }
   if (!count) lines.push("No findings.");
+  if (Array.isArray(relationships) && relationships.length > 0) {
+    const relLines = [];
+    for (const rel of relationships) {
+      if (!rel || typeof rel !== "object") continue;
+      const codes = Array.isArray(rel.codes) ? rel.codes : [];
+      relLines.push("- **" + scrub(rel.title || "Related signals") + "** (" + scrub(rel.kind || "relationship") + ") — " +
+        codes.map((c) => "`" + scrub(c) + "`").join(", "));
+      relLines.push("  " + scrub(rel.summary || ""));
+      for (const m of (Array.isArray(rel.members) ? rel.members : [])) {
+        if (!m || typeof m !== "object") continue;
+        const status = m.evidenceStatus && m.evidenceStatus !== m.provenance ? ", " + scrub(m.evidenceStatus) : "";
+        relLines.push("  - Member `" + scrub(m.code || "") + "`: " + scrub(m.title || "") +
+          " (" + scrub(m.severity || "unknown") + ", " + scrub(m.provenance || "UNVERIFIED") + status + ")");
+      }
+      relLines.push("  *Limit:* " + scrub(rel.limitation || ""));
+    }
+    if (relLines.length > 0) {
+      lines.push("");
+      lines.push("## Related diagnostic signals");
+      lines.push("");
+      lines.push(...relLines);
+    }
+  }
   return lines.join("\n");
 }
 function downloadMarkdown(data) {
@@ -14307,6 +14625,7 @@ function renderCard(f, sev, opts = {}) {
     if (rest) html += '<div class="detail" style="margin-top:8px;color:var(--muted)"><span style="font-weight:600;color:var(--text)">More context:</span> ' + esc(rest) + '</div>';
     if (f.confidence === "low") html += '<div style="font-size:11px;color:var(--muted2);margin-top:6px;display:flex;gap:6px;align-items:center"><span style="width:6px;height:6px;border-radius:50%;background:var(--yellow);display:inline-block"></span> Low confidence — may be a false positive</div>';
   }
+  if (typeof findingImpactHtml === "function") html += findingImpactHtml(f);
 
   if (f.evidence) {
     html += evidenceDisclosureHtml(f, {
@@ -14319,6 +14638,9 @@ function renderCard(f, sev, opts = {}) {
   }
 
   html += remediationHtml(f, { ignore: true, report: true });
+  if (typeof findingInterpretationDetailsHtml === "function") html += findingInterpretationDetailsHtml(f);
+  if (typeof findingRelatedSignalsHtml === "function") html += findingRelatedSignalsHtml(f);
+  if (typeof storyChildrenHtml === "function") html += storyChildrenHtml(f);
 
   html += "</div></details>";
   return html;

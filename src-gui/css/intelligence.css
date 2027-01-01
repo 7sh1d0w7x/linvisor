@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* === Finding intelligence & diagnostic relationships ===
+   Additive detail blocks on cards and diagnostics. Token-only, no layout
+   redesign; advanced detail stays behind native disclosures. */
+
+.intel-impact { margin-top: 7px; }
+.intel-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.intel-chip.is-state { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 34%, var(--border)); }
+.intel-chip.is-readonly { color: var(--green); border-color: color-mix(in srgb, var(--green) 30%, var(--border)); }
+.intel-status { font-family: var(--mono); font-size: 9px; letter-spacing: .04em; }
+.intel-rec-meta { display: flex; flex-wrap: wrap; gap: 5px; margin: 7px 0 0; }
+.fix > .intel-rec-meta, .fix > .intel-details { flex: 1 1 100%; }
+.intel-details { margin-top: 9px; border-top: 1px solid var(--border); padding-top: 7px; }
+.intel-details > summary { cursor: pointer; font-size: 11px; font-weight: 600; color: var(--muted); }
+.intel-details > summary:focus-visible, .story-children > summary:focus-visible, .story-child > summary:focus-visible, .intel-member-ev > summary:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px;
+}
+.intel-body { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+.intel-body b { color: var(--text); font-weight: 600; }
+.intel-limits { margin: 4px 0 0; padding-left: 18px; }
+.intel-limits li + li { margin-top: 3px; }
+.intel-muted { color: var(--muted2); font-size: 11px; }
+.intel-relation { border-left: 2px solid var(--border); padding-left: 9px; margin-top: 8px; }
+.intel-relation:first-child { margin-top: 0; }
+.intel-relation-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.intel-rel-kind { font-family: var(--mono); font-size: 9px; color: var(--muted2); }
+.intel-relation-copy { margin-top: 2px; }
+.intel-relation-limit { margin-top: 2px; font-size: 10.5px; color: var(--muted2); }
+.intel-member-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.intel-member { border: 1px solid var(--border); border-radius: 8px; background: var(--bg2); padding: 6px 8px; }
+.intel-member-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.intel-member-title { color: var(--text); font-weight: 600; flex: 1 1 150px; min-width: 0; }
+.intel-sev, .intel-member-code, .intel-member-prov {
+  font-family: var(--mono); font-size: 9px; color: var(--muted2);
+}
+.intel-sev[data-severity="high"] { color: var(--red); }
+.intel-sev[data-severity="medium"] { color: var(--yellow); }
+.intel-sev[data-severity="info"] { color: var(--blue); }
+.intel-member-ev { margin-top: 5px; }
+.intel-member-ev > summary { cursor: pointer; font-size: 10px; color: var(--muted2); }
+.intel-member-ev pre {
+  margin: 5px 0 0; padding: 7px 8px; max-height: 160px; overflow: auto;
+  background: var(--evidence-bg); border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); font-family: var(--mono); font-size: 10px; white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.story-children { margin-top: 9px; border-top: 1px solid var(--border); padding-top: 7px; }
+.story-children > summary { cursor: pointer; font-size: 11px; font-weight: 600; color: var(--muted); }
+.story-child-list { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.story-child { border: 1px solid var(--border); border-radius: 9px; background: var(--bg2); padding: 5px 8px; }
+.story-child > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 11.5px; }
+.story-child h4 { margin: 0; font-size: 11.5px; font-weight: 600; color: var(--text); flex: 1 1 140px; min-width: 0; }
+.story-child-body { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.intel-member-inspect { font-size: 10.5px; }
+@media (max-width: 700px) {
+  .intel-member-title { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intel-details > summary, .story-children > summary, .story-child > summary { scroll-behavior: auto; }
+}
