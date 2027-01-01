@@ -11,6 +11,7 @@ function reportSignature(d) {
 
 function pollPaused() {
   if (!autoRefresh || document.hidden || pollBusy) return true;
+  if (typeof isOnboardingOpen === "function" && isOnboardingOpen()) return true;
   if ($("#rerun").disabled) return true;
   if ($("#search").value.trim()) return true;
   if (activeFilter && activeFilter !== "all") return true;

@@ -35,6 +35,9 @@ function paletteCommands() {
   cmds.push({ group: "Actions", label: "Check for updates", run: () => manualUpdateCheck() });
   cmds.push({ group: "Settings", label: (autoUpdateEnabled() ? "\u2713 " : "") + "Check for updates automatically", run: () => toggleAutoUpdateCheck() });
   cmds.push({ group: "Actions", label: "Keyboard shortcuts", run: () => openHelp() });
+  cmds.push({ group: "Actions", label: "Open welcome guide", run: () => {
+    if (typeof openOnboarding === "function") openOnboarding({ review: true });
+  } });
 
   const findings = (typeof lastReportData !== "undefined" && lastReportData && lastReportData.findings) || [];
   for (const f of findings) {

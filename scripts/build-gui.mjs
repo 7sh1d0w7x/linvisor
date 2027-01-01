@@ -34,6 +34,7 @@ const CSS_ORDER = [
   "studio.css",      // History timeline, Reports studio, Settings Configuration Center
   "modern.css",      // contemporary skin layer (surfaces, controls, elevation)
   "redesign.css",    // VISUAL-001 premium workspace compositions (loaded after skin)
+  "onboarding.css",  // first-run welcome guide overlay (theme tokens only)
   "print.css",       // print styles
 ];
 
@@ -74,6 +75,7 @@ const JS_ORDER = [
   "update-check.js",   // version indicator (one API call per load)
   "ui-reports.js",     // Reports — Reporting Studio over existing export mechanisms
   "ui-settings.js",    // Settings — Configuration Center over existing preferences/APIs
+  "ui-onboarding.js",  // first-run welcome guide, persistent state + assessment handoff
   "init.js",           // entry point (runs at load) — MUST be last
 ];
 
@@ -452,6 +454,9 @@ ${css}
     <button id="modal-x" class="modal-x" title="Close (Esc)" aria-label="Close">×</button>
     <div id="modal-body"></div>
   </div>
+</div>
+<div id="onboarding" class="onboarding" hidden role="dialog" aria-modal="true" aria-labelledby="ob-title">
+  <div id="onboarding-card" class="ob-card" tabindex="-1"></div>
 </div>
 ${fontLicensesHtml}
 <script>

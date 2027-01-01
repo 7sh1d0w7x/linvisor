@@ -293,6 +293,7 @@ setupSettingsView();
 setupUrlSync();
 setupViews();
 setupBrand();
+setupOnboarding();
 
 // JSON export — the same versioned envelope /api/report serves, unredacted.
 $("#copyjson")?.addEventListener("click", async () => {
@@ -326,7 +327,9 @@ if (STATIC_DATA) {
   render(STATIC_DATA);
   const rerun = $("#rerun");
   if (rerun) { rerun.disabled = true; rerun.title = "Static report \u2014 regenerate with linvisor --html <path>"; }
-} else {
+} else if (!(typeof onboardingMaybeAutoOpen === "function" && onboardingMaybeAutoOpen())) {
+  // First-run welcome guide defers the initial diagnostic scan until the
+  // user explicitly asks for the first assessment (or skips the guide).
   load();
   startPolling();
 }

@@ -271,6 +271,16 @@ function settingsDesktopHtml(desktop, staticMode) {
   "</section>";
 }
 
+function settingsGuideHtml() {
+  return '<section class="st-card st-card-compact" data-settings-section="welcome-guide" aria-labelledby="st-guide-h">' +
+    '<div class="st-card-head"><div><div class="st-kicker">Welcome guide</div><h2 id="st-guide-h">Onboarding &amp; intro</h2></div>' +
+      '<span class="st-state-pill">Reopen anytime</span></div>' +
+    '<p class="st-note">Review what LinVisor reads, how privacy and permissions work, and the first-assessment flow. Reopening the guide does not clear your data or history.</p>' +
+    '<div class="st-actions"><button type="button" class="toolbtn" data-settings-action="open-onboarding">Open welcome guide</button></div>' +
+    '<p class="st-hint">First-run progress is remembered locally as <code>linuxDoctor.onboarding</code> (schema v1); no network request is made by the guide.</p>' +
+  "</section>";
+}
+
 function settingsShellHtml(staticMode) {
   return '<div class="st-shell">' +
     '<section class="st-intro" aria-label="Configuration Center">' +
@@ -293,6 +303,7 @@ function settingsShellHtml(staticMode) {
     "</div>" +
     '<div class="st-group-label">Environment</div>' +
     '<div id="st-desktop-slot"></div>' +
+    settingsGuideHtml() +
   "</div>";
 }
 
@@ -492,5 +503,9 @@ function setupSettingsView() {
       return;
     }
     if (action === "schedule-reload") { loadSettingsSchedule(); return; }
+    if (action === "open-onboarding") {
+      if (typeof openOnboarding === "function") openOnboarding({ review: true });
+      return;
+    }
   });
 }

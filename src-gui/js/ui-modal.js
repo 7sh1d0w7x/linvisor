@@ -63,7 +63,9 @@ function openHelp() {
     '<div><kbd>F11</kbd></div><div>Fullscreen (desktop app; the browser has its own)</div>' +
     '<div><kbd>?</kbd></div><div>Show this help</div>' +
     "</div>" +
-    '<div class="mx-sub" style="margin-top:14px">Full documentation: ' +
+    '<div class="mx-sub" style="margin-top:14px">New here or want the intro again? ' +
+    '<button type="button" class="reportbtn" data-open-onboarding="welcome">Open welcome guide</button></div>' +
+    '<div class="mx-sub" style="margin-top:8px">Full documentation: ' +
     '<a class="reportbtn" href="https://github.com/7sh1d0w7x/linvisor/tree/main/docs" target="_blank" rel="noopener">docs</a>' +
     ' · <a class="reportbtn" href="https://github.com/7sh1d0w7x/linvisor/blob/main/docs/checks.md" target="_blank" rel="noopener">checks</a>' +
     "</div>", "Keyboard shortcuts");

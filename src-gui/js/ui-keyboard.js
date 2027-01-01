@@ -2,6 +2,7 @@
 /* === Keyboard navigation === */
 function setupKeyboard() {
   document.addEventListener("keydown", (e) => {
+    if (typeof isOnboardingOpen === "function" && isOnboardingOpen()) return;
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "");
 
     // F11: fullscreen, desktop app only. In a browser the key never reaches the
